@@ -18,7 +18,7 @@ pub struct AppState {
     pub statuses: Mutex<HashMap<String, TaskStatus>>,
     pub logs: Mutex<VecDeque<LogEntry>>,
     pub conflicts: Mutex<Vec<ConflictRecord>>,
-    pub handles: Mutex<HashMap<String, Vec<tokio::task::JoinHandle<()>>>>,
+    pub handles: Mutex<HashMap<String, Vec<tauri::async_runtime::JoinHandle<()>>>>,
     pub store: Store,
 }
 
@@ -99,7 +99,11 @@ impl AppState {
         }
     }
 
-    pub fn keep_handles(&self, id: &str, handles: Vec<tokio::task::JoinHandle<()>>) {
+    pub fn keep_handles(
+        &self,
+        id: &str,
+        handles: Vec<tauri::async_runtime::JoinHandle<()>>,
+    ) {
         self.handles.lock().unwrap().insert(id.to_string(), handles);
     }
 }

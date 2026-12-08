@@ -14,7 +14,35 @@ use tauri_plugin_autostart::MacosLauncher;
 
 use crate::state::AppState;
 
+/// 把 panic 写入日志文件：从 Finder / launchd 启动时没有终端，崩溃信息会丢失。
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = format!(
+            "[{}] {}\n{:?}\n\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            info,
+            std::backtrace::Backtrace::force_capture()
+        );
+        if let Some(base) = dirs::data_dir() {
+            let dir = base.join("FreeSync");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("panic.log"))
+            {
+                use std::io::Write;
+                let _ = file.write_all(message.as_bytes());
+            }
+        }
+        eprintln!("{message}");
+        default_hook(info);
+    }));
+}
+
 pub fn run() {
+    install_panic_hook();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(

@@ -64,7 +64,7 @@ pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
 
     // 启动后立即做一次全量对齐，保证已有文件被纳入同步。
     let (t, s, a) = (task.clone(), state.clone(), app.clone());
-    handles.push(tokio::spawn(async move {
+    handles.push(tauri::async_runtime::spawn(async move {
         if let Err(err) = run_once(&t, &s, &a).await {
             report_error(&t, &s, &a, &err);
         }
@@ -99,13 +99,13 @@ pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
                     });
                 } else {
                     // watcher 必须保持在任务内才不会被 drop。
-                    handles.push(tokio::spawn(async move {
+                    handles.push(tauri::async_runtime::spawn(async move {
                         let _watcher = watcher;
                         std::future::pending::<()>().await;
                     }));
 
                     let (t, s, a) = (task.clone(), state.clone(), app.clone());
-                    handles.push(tokio::spawn(async move {
+                    handles.push(tauri::async_runtime::spawn(async move {
                         debounce_loop(rx, &t, &s, &a).await;
                     }));
                 }
@@ -127,13 +127,13 @@ pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
         // 双向实时：本地监听负责即时上传，远端轮询负责发现 NAS 侧的变化。
         if task.is_two_way() {
             let (t, s, a) = (task.clone(), state.clone(), app.clone());
-            handles.push(tokio::spawn(async move {
+            handles.push(tauri::async_runtime::spawn(async move {
                 remote_poll_loop(&t, &s, &a).await;
             }));
         }
     } else {
         let (t, s, a) = (task.clone(), state.clone(), app.clone());
-        handles.push(tokio::spawn(async move {
+        handles.push(tauri::async_runtime::spawn(async move {
             schedule_loop(&t, &s, &a).await;
         }));
     }

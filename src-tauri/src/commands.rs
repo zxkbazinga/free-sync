@@ -167,7 +167,7 @@ pub async fn sync_now(
         .find(|task| task.id == id)
         .ok_or_else(|| "任务不存在".to_string())?;
     let shared = (*state).clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let _ = engine::run_once(&task, &shared, &app).await;
     });
     Ok(())
@@ -182,7 +182,7 @@ pub async fn sync_all(state: AppStateRef<'_>, app: AppHandle) -> Result<(), Stri
         .filter(|task| task.enabled)
         .collect();
     let shared = (*state).clone();
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         for task in tasks {
             let _ = engine::run_once(&task, &shared, &app).await;
         }
