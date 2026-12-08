@@ -10,7 +10,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { formatClock, scheduleLabel, shortPath, timeAgo } from "../lib/format";
+import { formatBytes, formatClock, formatSpeed, scheduleLabel, shortPath, timeAgo } from "../lib/format";
 import type { ConflictRecord, LogEntry, SyncTask, TaskStatus } from "../types";
 import { EmptyState, SectionTitle, StatusPill } from "./ui";
 
@@ -54,6 +54,18 @@ export function Dashboard({
     : activeTasks.length
       ? 1
       : 0;
+  const totalSpeed = syncing.reduce(
+    (sum, task) => sum + (statuses[task.id]?.speedBps ?? 0),
+    0,
+  );
+  const bytesDone = syncing.reduce(
+    (sum, task) => sum + (statuses[task.id]?.bytesDone ?? 0),
+    0,
+  );
+  const bytesTotal = syncing.reduce(
+    (sum, task) => sum + (statuses[task.id]?.bytesTotal ?? 0),
+    0,
+  );
   const ring = 2 * Math.PI * 52;
 
   const syncAll = async () => {
@@ -120,11 +132,17 @@ export function Dashboard({
             <span className="eyebrow">同步引擎</span>
             <h3>{syncing.length ? "正在同步文件" : errors.length ? "需要处理异常" : "一切就绪"}</h3>
             <p>
-              {syncing.length
-                ? `正在处理 ${syncing.length} 个任务，文件会被安全地备份后再覆盖。`
-                : errors.length
-                  ? `${errors.length} 个任务连接失败，请检查 WebDAV 地址或凭据。`
-                  : "本地文件夹与群晖 NAS 保持同步，你可以放心继续工作。"}
+              {activeTasks.length === 0
+                ? "还没有同步任务，新建一个就能把本地文件夹连到 NAS。"
+                : syncing.length
+                  ? totalSpeed > 0
+                    ? `正在处理 ${syncing.length} 个任务 · 已传输 ${formatBytes(bytesDone)}${
+                        bytesTotal ? ` / ${formatBytes(bytesTotal)}` : ""
+                      } · 当前 ${formatSpeed(totalSpeed)}`
+                    : `正在处理 ${syncing.length} 个任务 · 正在比对本地与 NAS 的文件清单…`
+                  : errors.length
+                    ? `${errors.length} 个任务连接失败，请检查 WebDAV 地址或凭据。`
+                    : "本地文件夹与群晖 NAS 保持同步，你可以放心继续工作。"}
             </p>
             <button className="btn btn-ghost" onClick={onOpenTasks}>
               管理任务 <ArrowRight size={15} />
@@ -151,8 +169,34 @@ export function Dashboard({
               />
             </svg>
             <div className="ring-center">
-              <strong>{Math.round(progress * 100)}%</strong>
-              <span>{errors.length ? `${errors.length} 异常` : "健康度"}</span>
+              {syncing.length ? (
+                totalSpeed > 0 ? (
+                  <>
+                    <strong className="ring-speed">{formatSpeed(totalSpeed)}</strong>
+                    <span>当前速率</span>
+                  </>
+                ) : bytesTotal === 0 ? (
+                  <>
+                    <strong className="ring-speed">扫描中</strong>
+                    <span>比对文件</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>{Math.round(progress * 100)}%</strong>
+                    <span>同步进度</span>
+                  </>
+                )
+              ) : errors.length ? (
+                <>
+                  <strong>{errors.length}</strong>
+                  <span>任务异常</span>
+                </>
+              ) : (
+                <>
+                  <strong>就绪</strong>
+                  <span>引擎运行中</span>
+                </>
+              )}
             </div>
           </div>
         </section>
@@ -230,7 +274,13 @@ export function Dashboard({
                     <span className="task-row-time">
                       {`${isTwoWay ? "双向" : "单向"} · ${scheduleLabel(task.schedule)}`}
                     </span>
-                    <span className="task-row-sub">{timeAgo(status?.lastSync)}</span>
+                    <span className="task-row-sub">
+                      {status?.state === "syncing"
+                        ? `${formatSpeed(status.speedBps ?? 0)} · ${Math.round(
+                            (status.progress ?? 0) * 100,
+                          )}%`
+                        : timeAgo(status?.lastSync)}
+                    </span>
                   </div>
                   <button
                     className="icon-btn"

@@ -66,7 +66,7 @@ export function SettingsView({
           <div className="setting-row">
             <div>
               <strong>关闭窗口时收进托盘</strong>
-              <small>后台同步会继续运行，可从菜单栏恢复</small>
+              <small>同步继续在后台运行，Dock 图标会隐藏，可从菜单栏恢复</small>
             </div>
             <Toggle
               checked={settings.closeToTray}

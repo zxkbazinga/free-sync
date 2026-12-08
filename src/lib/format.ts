@@ -31,6 +31,24 @@ export function timeAgo(timestamp: number | null | undefined): string {
   return formatDateTime(timestamp);
 }
 
+export function formatBytes(bytes: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  const text = index === 0 || value >= 100 ? Math.round(value).toString() : value.toFixed(1);
+  return `${text} ${units[index]}`;
+}
+
+export function formatSpeed(bps: number): string {
+  if (!bps || !Number.isFinite(bps) || bps < 1) return "0 B/s";
+  return `${formatBytes(bps)}/s`;
+}
+
 export function shortPath(path: string): string {
   if (!path) return "未选择";
   const parts = path.split(/[\\/]/).filter(Boolean);

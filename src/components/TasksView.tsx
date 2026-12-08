@@ -1,7 +1,10 @@
+import { useEffect, useState } from "react";
 import {
   ArrowLeftRight,
   ArrowRight,
   FolderOpen,
+  LayoutGrid,
+  List,
   Pencil,
   Plus,
   RefreshCw,
@@ -9,7 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { scheduleLabel, shortPath, timeAgo } from "../lib/format";
+import { formatBytes, formatSpeed, scheduleLabel, shortPath, timeAgo } from "../lib/format";
 import type { SyncTask, TaskStatus } from "../types";
 import { EmptyState, SectionTitle, StatusPill, Toggle } from "./ui";
 
@@ -21,6 +24,9 @@ interface Props {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
+type ViewMode = "card" | "list";
+const VIEW_KEY = "freesync.taskView";
+
 function modeMeta(task: SyncTask) {
   const twoWay = task.direction === "twoWay";
   const realtime = task.schedule?.kind === "realtime";
@@ -31,7 +37,30 @@ function modeMeta(task: SyncTask) {
   };
 }
 
+function transferText(status?: TaskStatus) {
+  if (status?.state !== "syncing") return null;
+  const percent = Math.round((status.progress ?? 0) * 100);
+  // 还没有需要传输的文件时，说明在比对两端清单。
+  const scanning = !status.bytesTotal && !status.speedBps;
+  // 上传只有文件传完才有实测速率，首个大文件期间显示「传输中」而不是 0 B/s。
+  const speed = status.speedBps
+    ? formatSpeed(status.speedBps)
+    : status.bytesTotal
+      ? "传输中"
+      : formatSpeed(0);
+  const done = status.bytesDone ? formatBytes(status.bytesDone) : "";
+  return { percent, speed, done, scanning };
+}
+
 export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props) {
+  const [view, setView] = useState<ViewMode>(() =>
+    localStorage.getItem(VIEW_KEY) === "list" ? "list" : "card",
+  );
+
+  useEffect(() => {
+    localStorage.setItem(VIEW_KEY, view);
+  }, [view]);
+
   const remove = async (task: SyncTask) => {
     if (!window.confirm(`确定删除任务「${task.name}」吗？已保存的冲突备份不会被删除。`)) {
       return;
@@ -68,9 +97,27 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
         title="同步任务"
         subtitle="单向与双向任务可以同时运行，互不干扰"
         action={
-          <button className="btn btn-primary" onClick={onCreate}>
-            <Plus size={16} /> 新建任务
-          </button>
+          <div className="section-actions">
+            <div className="segmented segmented-sm" role="group" aria-label="展示形式">
+              <button
+                className={view === "card" ? "active" : ""}
+                onClick={() => setView("card")}
+                title="卡片视图"
+              >
+                <LayoutGrid size={14} /> 卡片
+              </button>
+              <button
+                className={view === "list" ? "active" : ""}
+                onClick={() => setView("list")}
+                title="列表视图"
+              >
+                <List size={14} /> 列表
+              </button>
+            </div>
+            <button className="btn btn-primary" onClick={onCreate}>
+              <Plus size={16} /> 新建任务
+            </button>
+          </div>
         }
       />
 
@@ -87,12 +134,13 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
             }
           />
         </div>
-      ) : (
+      ) : view === "card" ? (
         <div className="task-card-grid">
           {tasks.map((task) => {
             const status = statuses[task.id];
             const meta = modeMeta(task);
             const ModeIcon = meta.icon;
+            const transfer = transferText(status);
             return (
               <article className={`task-card ${task.enabled ? "" : "is-paused"}`} key={task.id}>
                 <header className="task-card-head">
@@ -112,7 +160,13 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
 
                 <div className="task-card-status">
                   <StatusPill status={status} enabled={task.enabled} />
-                  <span className="task-card-last">上次同步 {timeAgo(status?.lastSync)}</span>
+                  <span className="task-card-last">
+                    {transfer
+                      ? transfer.scanning
+                        ? "正在比对文件清单…"
+                        : `${transfer.speed} · ${transfer.done || `${transfer.percent}%`}`
+                      : `上次同步 ${timeAgo(status?.lastSync)}`}
+                  </span>
                 </div>
 
                 <div className="path-flow">
@@ -133,9 +187,9 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   <div className="task-error-box">{status.lastError}</div>
                 ) : null}
 
-                {status?.state === "syncing" ? (
+                {transfer ? (
                   <div className="progress-line">
-                    <span style={{ width: `${Math.round(status.progress * 100)}%` }} />
+                    <span style={{ width: `${transfer.percent}%` }} />
                   </div>
                 ) : null}
 
@@ -163,6 +217,86 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   </div>
                 </footer>
               </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="panel task-list">
+          <div className="task-list-head">
+            <span>任务</span>
+            <span>状态</span>
+            <span>进度 / 速率</span>
+            <span>上次同步</span>
+            <span>操作</span>
+          </div>
+          {tasks.map((task) => {
+            const status = statuses[task.id];
+            const meta = modeMeta(task);
+            const ModeIcon = meta.icon;
+            const transfer = transferText(status);
+            return (
+              <div className={`task-list-row ${task.enabled ? "" : "is-paused"}`} key={task.id}>
+                <div className="task-list-name">
+                  <div className={`task-card-icon ${meta.tone}`}>
+                    <ModeIcon size={17} />
+                  </div>
+                  <div className="task-list-name-text">
+                    <strong>{task.name}</strong>
+                    <span title={`${task.localPath} → ${task.remoteUrl}/${task.remotePath}`}>
+                      {meta.label} · {shortPath(task.localPath)}
+                    </span>
+                    {status?.state === "error" && status.lastError ? (
+                      <em className="task-list-error" title={status.lastError}>
+                        {status.lastError}
+                      </em>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="task-list-cell">
+                  <StatusPill status={status} enabled={task.enabled} />
+                </div>
+                <div className="task-list-cell task-list-progress">
+                  {transfer ? (
+                    <>
+                      <span className="task-list-rate">
+                        {transfer.scanning ? "扫描中" : transfer.speed}
+                      </span>
+                      <div className="progress-line">
+                        <span style={{ width: `${transfer.scanning ? 0 : transfer.percent}%` }} />
+                      </div>
+                      <small>{transfer.scanning ? "比对文件清单" : transfer.done || `${transfer.percent}%`}</small>
+                    </>
+                  ) : (
+                    <small className="task-list-muted">
+                      {status?.state === "error" ? "上次失败" : "—"}
+                    </small>
+                  )}
+                </div>
+                <div className="task-list-cell task-list-muted">
+                  {timeAgo(status?.lastSync)}
+                </div>
+                <div className="task-list-actions">
+                  <Toggle
+                    checked={task.enabled}
+                    onChange={(value) => toggle(task, value)}
+                    label={`启用 ${task.name}`}
+                  />
+                  <button
+                    className="icon-btn"
+                    title="立即同步"
+                    disabled={!task.enabled}
+                    onClick={() => sync(task)}
+                  >
+                    <RefreshCw size={16} />
+                  </button>
+                  <button className="icon-btn" title="编辑" onClick={() => onEdit(task)}>
+                    <Pencil size={16} />
+                  </button>
+                  <button className="icon-btn danger" title="删除" onClick={() => remove(task)}>
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </div>
             );
           })}
         </div>

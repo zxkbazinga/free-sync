@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::{Local, Utc};
@@ -19,6 +19,90 @@ use crate::webdav::{DavEntry, WebDavClient};
 
 /// 两端修改时间差在这个范围内且大小相同，视为同一份文件。
 const MTIME_TOLERANCE_MS: i64 = 2500;
+
+/// 已传输字节采样器：定时把累计字节数写回状态，驱动进度条平滑推进。
+struct Sampler(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        // 任务结束（含出错提前返回）时立刻停止采样，避免状态被旧数据覆盖。
+        self.0.abort();
+    }
+}
+
+/// 速率测算。
+///
+/// 上传是一次性请求体，只有传完才知道字节数，因此按「文件字节 / 实际耗时」
+/// 计算：大文件单独采样最准确；零碎小文件的往返耗时噪声大，先成批累计，
+/// 攒到一定字节或时间再折算，避免 5 字节文件算出几 KB/s 的假值。
+struct SpeedMeter {
+    ema: f64,
+    pending_bytes: u64,
+    pending_elapsed: f64,
+    window_start: Option<Instant>,
+}
+
+impl SpeedMeter {
+    fn new() -> Self {
+        Self {
+            ema: 0.0,
+            pending_bytes: 0,
+            pending_elapsed: 0.0,
+            window_start: None,
+        }
+    }
+
+    fn record(&mut self, bytes: u64, elapsed: Duration) -> f64 {
+        const BULK: usize = 32 * 1024;
+        if bytes == 0 {
+            return self.ema;
+        }
+        if bytes as usize >= BULK {
+            self.reset_pending();
+            let instant = bytes as f64 / elapsed.as_secs_f64().max(0.01);
+            self.blend(instant);
+            return self.ema;
+        }
+        if self.window_start.is_none() {
+            self.window_start = Some(Instant::now());
+        }
+        self.pending_bytes += bytes;
+        self.pending_elapsed += elapsed.as_secs_f64();
+        let waited = self
+            .window_start
+            .map(|start| start.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        if self.pending_bytes as usize >= BULK || waited >= 0.8 {
+            self.flush_small();
+        }
+        self.ema
+    }
+
+    fn flush_small(&mut self) {
+        let waited = self
+            .window_start
+            .map(|start| start.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let span = waited.max(self.pending_elapsed).max(0.01);
+        let bytes = self.pending_bytes;
+        self.reset_pending();
+        self.blend(bytes as f64 / span);
+    }
+
+    fn reset_pending(&mut self) {
+        self.pending_bytes = 0;
+        self.pending_elapsed = 0.0;
+        self.window_start = None;
+    }
+
+    fn blend(&mut self, instant: f64) {
+        self.ema = if self.ema <= 0.0 {
+            instant
+        } else {
+            self.ema * 0.5 + instant * 0.5
+        };
+    }
+}
 
 #[derive(Clone, Debug)]
 struct LocalEntry {
@@ -215,6 +299,9 @@ pub async fn run_once(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -
         s.state = "syncing".to_string();
         s.progress = 0.0;
         s.last_error = None;
+        s.speed_bps = 0.0;
+        s.bytes_done = 0;
+        s.bytes_total = 0;
     });
     let started = Utc::now().timestamp_millis();
     let result = sync_task(task, state, app).await;
@@ -231,6 +318,7 @@ pub async fn run_once(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -
                 s.last_sync = Some(Utc::now().timestamp_millis());
                 s.progress = 1.0;
                 s.current_file.clear();
+                s.speed_bps = 0.0;
             });
             state.log(
                 app,
@@ -255,6 +343,7 @@ fn report_error(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle, err: &a
     state.patch_status(&task.id, |s| {
         s.state = "error".to_string();
         s.last_error = Some(err.to_string());
+        s.speed_bps = 0.0;
     });
     state.log(
         app,
@@ -466,6 +555,49 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
 
     let total = (decisions.len() + deletes.len()).max(1);
     let mut processed = 0usize;
+    let bytes_total: u64 = decisions
+        .iter()
+        .chain(deletes.iter())
+        .map(|(rel, action)| match action {
+            Action::UploadLocal => local
+                .get(rel)
+                .filter(|entry| !entry.is_dir)
+                .map(|entry| entry.size)
+                .unwrap_or(0),
+            Action::DownloadRemote => remote
+                .get(rel)
+                .filter(|entry| !entry.is_dir)
+                .map(|entry| entry.size)
+                .unwrap_or(0),
+            _ => 0,
+        })
+        .sum();
+    let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut meter = SpeedMeter::new();
+    let sampler = {
+        let counter = counter.clone();
+        let shared = state.clone();
+        let id = task.id.clone();
+        Sampler(tauri::async_runtime::spawn(async move {
+            // 只负责推进字节数与进度；速率由每个文件传完时按实测耗时写入，
+            // 否则「传完才计数」的节奏会让窗口平均把速率算低。
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let done = counter.load(std::sync::atomic::Ordering::Relaxed);
+                shared.patch_status(&id, |s| {
+                    s.bytes_done = done;
+                    if s.bytes_total > 0 {
+                        s.progress = (done as f64 / s.bytes_total as f64).min(1.0);
+                    }
+                });
+            }
+        }))
+    };
+    state.patch_status(&task.id, |s| {
+        s.bytes_total = bytes_total;
+        s.bytes_done = 0;
+        s.speed_bps = 0.0;
+    });
     let mut next = TaskBaseline {
         files: HashMap::new(),
         updated_at: Utc::now().timestamp_millis(),
@@ -475,7 +607,13 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
         processed += 1;
         let mut baseline_set = false;
         state.patch_status(&task.id, |s| {
-            s.progress = processed as f64 / total as f64;
+            // 有明确字节量时按字节算进度，和「已传输 X / Y」保持一致；
+            // 纯目录或删除操作没有字节数，退回按文件数。
+            s.progress = if s.bytes_total > 0 {
+                (s.bytes_done as f64 / s.bytes_total as f64).min(1.0)
+            } else {
+                processed as f64 / total as f64
+            };
             s.current_file = rel.clone();
         });
 
@@ -503,14 +641,17 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
                 } else {
                     if let Some(remote_entry) = r {
                         if !remote_entry.is_dir {
-                            let old = client.download(rel).await?;
+                            let old = client.download(rel, None).await?;
                             let backed = backup_bytes(&old, &backup_root, rel)?;
                             add_conflict(task, state, app, rel, "localWins", backed);
                         }
                     }
                     let data = fs::read(&source.abs)
                         .with_context(|| format!("读取本地文件 {:?} 失败", source.abs))?;
-                    client.upload(rel, &data).await?;
+                    let started = Instant::now();
+                    client.upload(rel, &data, Some(counter.clone())).await?;
+                    let speed = meter.record(data.len() as u64, started.elapsed());
+                    state.patch_status(&task.id, |s| s.speed_bps = speed);
                     // WebDAV PUT 的时间戳由服务器决定，读取回来并对齐本地，
                     // 否则下一轮双向同步会把刚上传的文件误判为「远端更新」。
                     if let Ok(Some(server_mtime)) = client.last_modified(rel).await {
@@ -552,7 +693,10 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
                             add_conflict(task, state, app, rel, "remoteWins", backed);
                         }
                     }
-                    let data = client.download(rel).await?;
+                    let started = Instant::now();
+                    let data = client.download(rel, Some(counter.clone())).await?;
+                    let speed = meter.record(data.len() as u64, started.elapsed());
+                    state.patch_status(&task.id, |s| s.speed_bps = speed);
                     if let Some(parent) = target.parent() {
                         fs::create_dir_all(parent)?;
                     }
@@ -601,7 +745,7 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
                     None => continue,
                 };
                 if !source.is_dir {
-                    let data = client.download(rel).await?;
+                    let data = client.download(rel, None).await?;
                     let backed = backup_bytes(&data, &backup_root, rel)?;
                     add_conflict(task, state, app, rel, "localDeleted", backed);
                 }
@@ -620,6 +764,13 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
     let snapshot = baseline.clone();
     drop(baseline);
     state.store.save_baseline(&snapshot)?;
+
+    // 收尾：把最终字节数写回，并停掉采样（sampler 亦会在函数返回时自动 abort）。
+    drop(sampler);
+    state.patch_status(&task.id, |s| {
+        s.bytes_done = counter.load(std::sync::atomic::Ordering::Relaxed);
+        s.speed_bps = 0.0;
+    });
 
     Ok(changes_count)
 }

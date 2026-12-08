@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -229,8 +231,13 @@ impl WebDavClient {
         Ok(all)
     }
 
-    pub async fn download(&self, relative: &str) -> Result<Vec<u8>> {
-        let response = self
+    /// 下载文件。`progress` 用于在传输过程中累计字节数（界面据此算实时速率）。
+    pub async fn download(
+        &self,
+        relative: &str,
+        progress: Option<Arc<AtomicU64>>,
+    ) -> Result<Vec<u8>> {
+        let mut response = self
             .request(Method::GET, relative)?
             .send()
             .await
@@ -239,14 +246,36 @@ impl WebDavClient {
         if !status.is_success() {
             bail!("下载 {relative:?} 失败: HTTP {}", status.as_u16());
         }
-        Ok(response.bytes().await?.to_vec())
+        let capacity = response.content_length().unwrap_or(0) as usize;
+        let mut data: Vec<u8> = Vec::with_capacity(capacity);
+        // 分块读取，边传边累加，长文件也能看到速率变化。
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| action_error("下载", relative, err))?
+        {
+            if let Some(counter) = &progress {
+                counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data)
     }
 
-    pub async fn upload(&self, relative: &str, data: &[u8]) -> Result<()> {
+    /// 上传文件。使用一次性请求体并显式携带 Content-Length：
+    /// 群晖等 WebDAV 服务端不接受 chunked PUT，流式请求体会导致连接被重置。
+    /// 传输速率由调用方按「文件字节数 / 实际耗时」测算，无需逐块上报。
+    pub async fn upload(
+        &self,
+        relative: &str,
+        data: &[u8],
+        progress: Option<Arc<AtomicU64>>,
+    ) -> Result<()> {
         self.ensure_parent(relative).await?;
         let response = self
             .request(Method::PUT, relative)?
             .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, data.len())
             .body(data.to_vec())
             .send()
             .await
@@ -254,6 +283,9 @@ impl WebDavClient {
         let status = response.status();
         if !status.is_success() {
             bail!("上传 {relative:?} 失败: HTTP {}", status.as_u16());
+        }
+        if let Some(counter) = &progress {
+            counter.fetch_add(data.len() as u64, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -444,5 +476,96 @@ mod tests {
     #[test]
     fn parses_http_date() {
         assert!(parse_http_date("Tue, 08 Dec 2026 06:08:04 GMT").is_some());
+    }
+
+    /// 回归用：连续上传多个大文件（依赖本地 127.0.0.1:8099 的测试服务）。
+    #[tokio::test]
+    #[ignore]
+    async fn manual_big_upload() {
+        let client = WebDavClient::new(
+            "http://127.0.0.1:8099/webdav",
+            "",
+            "u",
+            "p",
+            false,
+        )
+        .unwrap();
+        let raw = vec![9u8; 12 * 1024 * 1024];
+        for name in ["big-x.bin", "big-y.bin"] {
+            let counter = Arc::new(AtomicU64::new(0));
+            match client.upload(name, &raw, Some(counter.clone())).await {
+                Ok(()) => println!("{name} ok {}", counter.load(Ordering::Relaxed)),
+                Err(err) => println!("{name} err {err:?}"),
+            }
+            match client.last_modified(name).await {
+                Ok(mtime) => println!("{name} mtime {mtime:?}"),
+                Err(err) => println!("{name} mtime err {err:?}"),
+            }
+        }
+    }
+
+    /// 上传必须带准确的 Content-Length、不使用 chunked，且完整发送文件字节；
+    /// 群晖等服务端会因 chunked PUT 直接重置连接。
+    #[tokio::test]
+    async fn upload_uses_content_length_and_full_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).unwrap();
+                assert!(n > 0, "连接被提前关闭");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+            let declared: usize = head
+                .lines()
+                .find_map(|line| {
+                    line.trim()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse().ok())
+                })
+                .expect("请求缺少 Content-Length");
+            assert!(!head.contains("transfer-encoding: chunked"), "不应使用 chunked");
+            let body_start = header_end + 4;
+            while raw.len() - body_start < declared {
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            assert_eq!(raw.len() - body_start, declared);
+            socket
+                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            declared
+        });
+
+        let client = WebDavClient::new(
+            &format!("http://{addr}/webdav"),
+            "",
+            "user",
+            "pass",
+            false,
+        )
+        .unwrap();
+        let raw = vec![7u8; 300 * 1024];
+        let counter = Arc::new(AtomicU64::new(0));
+        client
+            .upload("big.bin", &raw, Some(counter.clone()))
+            .await
+            .unwrap();
+        assert_eq!(server.join().unwrap(), raw.len());
+        assert_eq!(counter.load(Ordering::Relaxed), raw.len() as u64);
     }
 }

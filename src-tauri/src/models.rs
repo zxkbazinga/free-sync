@@ -153,6 +153,15 @@ pub struct TaskStatus {
     pub last_error: Option<String>,
     pub progress: f64,
     pub current_file: String,
+    /// 当前传输速率（字节/秒），空闲时为 0。
+    #[serde(default)]
+    pub speed_bps: f64,
+    /// 本轮已传输的字节数。
+    #[serde(default)]
+    pub bytes_done: u64,
+    /// 本轮预计传输的总字节数，0 表示没有需要传输的文件。
+    #[serde(default)]
+    pub bytes_total: u64,
 }
 
 impl TaskStatus {
@@ -164,6 +173,9 @@ impl TaskStatus {
             last_error: None,
             progress: 0.0,
             current_file: String::new(),
+            speed_bps: 0.0,
+            bytes_done: 0,
+            bytes_total: 0,
         }
     }
 }

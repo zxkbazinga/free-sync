@@ -28,6 +28,12 @@ export interface TaskStatus {
   lastError: string | null;
   progress: number;
   currentFile: string;
+  /** 当前传输速率（字节/秒） */
+  speedBps: number;
+  /** 本轮已传输字节 */
+  bytesDone: number;
+  /** 本轮预计传输总字节 */
+  bytesTotal: number;
 }
 
 export interface LogEntry {

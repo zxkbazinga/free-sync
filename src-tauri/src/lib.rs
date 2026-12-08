@@ -41,6 +41,20 @@ fn install_panic_hook() {
     }));
 }
 
+/// 后台常驻时隐藏 Dock 图标：窗口收进托盘后只保留菜单栏图标。
+#[cfg(target_os = "macos")]
+fn set_dock_visible(app: &tauri::AppHandle, visible: bool) {
+    let policy = if visible {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_dock_visible(_app: &tauri::AppHandle, _visible: bool) {}
+
 pub fn run() {
     install_panic_hook();
     tauri::Builder::default()
@@ -68,6 +82,7 @@ pub fn run() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
+                        set_dock_visible(app, true);
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.set_focus();
@@ -98,11 +113,14 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let close_state = shared.clone();
                 let window_for_hide = window.clone();
+                let app_for_hide = app.handle().clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if close_state.config().settings.close_to_tray {
                             api.prevent_close();
                             let _ = window_for_hide.hide();
+                            // 收进托盘后不再占用 Dock 与 Cmd+Tab 列表。
+                            set_dock_visible(&app_for_hide, false);
                         }
                     }
                 });
@@ -133,6 +151,23 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
         ])
-        .run(tauri::generate_context!())
-        .expect("FreeSync 启动失败");
+        .build(tauri::generate_context!())
+        .expect("FreeSync 启动失败")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            {
+                // 后台无 Dock 图标时，重新双击 App 也应把窗口唤回来。
+                if let tauri::RunEvent::Reopen { .. } = event {
+                    set_dock_visible(app, true);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (app, event);
+            }
+        });
 }
