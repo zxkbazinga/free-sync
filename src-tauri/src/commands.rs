@@ -65,6 +65,7 @@ pub fn delete_conflict(id: String, state: AppStateRef<'_>) -> Result<(), String>
 
 #[tauri::command]
 pub async fn test_connection(
+    local_path: String,
     remote_url: String,
     remote_path: String,
     username: String,
@@ -72,6 +73,7 @@ pub async fn test_connection(
     accept_invalid_certs: bool,
 ) -> Result<usize, String> {
     let task = SyncTask {
+        local_path,
         remote_url,
         remote_path,
         username,

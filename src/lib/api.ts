@@ -30,6 +30,7 @@ export const api = {
   setAutostart: (enabled: boolean) =>
     invoke<boolean>("set_autostart", { enabled }),
   testConnection: (params: {
+    localPath: string;
     remoteUrl: string;
     remotePath: string;
     username: string;

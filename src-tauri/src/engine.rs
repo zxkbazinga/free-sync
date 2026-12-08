@@ -690,14 +690,13 @@ fn add_conflict(
     let _ = app;
 }
 
-/// 供命令层调用：检查本地路径与 WebDAV 连接。
+/// 供命令层调用：检查 WebDAV 连接；本地路径已填写时一并校验存在性。
 pub async fn test_connection(task: &SyncTask) -> Result<usize> {
-    if task.local_path.is_empty() {
-        bail!("请先选择本地文件夹");
-    }
-    let path = Path::new(&task.local_path);
-    if !path.exists() {
-        fs::create_dir_all(path).context("本地文件夹不存在且无法创建")?;
+    if !task.local_path.trim().is_empty() {
+        let path = Path::new(task.local_path.trim());
+        if !path.is_dir() {
+            bail!("本地文件夹不存在或不是目录：{}", task.local_path);
+        }
     }
     let client = new_client(task)?;
     client.check().await

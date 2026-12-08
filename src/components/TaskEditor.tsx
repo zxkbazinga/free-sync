@@ -97,6 +97,7 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
     setTestResult(null);
     try {
       const count = await api.testConnection({
+        localPath: form.localPath,
         remoteUrl: form.remoteUrl,
         remotePath: form.remotePath,
         username: form.username,
