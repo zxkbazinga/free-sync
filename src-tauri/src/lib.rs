@@ -1,0 +1,110 @@
+mod commands;
+mod engine;
+mod models;
+mod state;
+mod store;
+mod webdav;
+
+use std::sync::Arc;
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+
+use crate::state::AppState;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .setup(|app| {
+            let shared = Arc::new(AppState::new());
+            shared.initialize();
+            state::init_app_handle(app.handle());
+            app.manage(shared.clone());
+
+            // 系统托盘：macOS 上重点保证常驻与快速同步。
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let sync_item =
+                MenuItem::with_id(app, "sync_all", "立即同步全部任务", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 FreeSync", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &sync_item, &quit_item])?;
+
+            let _tray = TrayIconBuilder::new()
+                .icon(app.default_window_icon().cloned().unwrap())
+                .menu(&menu)
+                .show_menu_on_left_click(true)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "sync_all" => {
+                        let state = app.state::<Arc<AppState>>();
+                        let tasks: Vec<models::SyncTask> = state
+                            .config()
+                            .tasks
+                            .into_iter()
+                            .filter(|task| task.enabled)
+                            .collect();
+                        let shared = (*state).clone();
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            for task in tasks {
+                                let _ = engine::run_once(&task, &shared, &handle).await;
+                            }
+                        });
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            // 关闭窗口默认收进托盘，避免误关闭导致同步中断。
+            if let Some(window) = app.get_webview_window("main") {
+                let close_state = shared.clone();
+                let window_for_hide = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if close_state.config().settings.close_to_tray {
+                            api.prevent_close();
+                            let _ = window_for_hide.hide();
+                        }
+                    }
+                });
+            }
+
+            let handle = app.handle().clone();
+            engine::start_all(&handle, &shared);
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_tasks,
+            commands::get_settings,
+            commands::save_settings,
+            commands::get_statuses,
+            commands::get_logs,
+            commands::clear_logs,
+            commands::get_conflicts,
+            commands::delete_conflict,
+            commands::test_connection,
+            commands::save_task,
+            commands::delete_task,
+            commands::set_task_enabled,
+            commands::sync_now,
+            commands::sync_all,
+            commands::reveal_path,
+            commands::app_info,
+            commands::get_autostart,
+            commands::set_autostart,
+        ])
+        .run(tauri::generate_context!())
+        .expect("FreeSync 启动失败");
+}

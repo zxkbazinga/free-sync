@@ -1,0 +1,33 @@
+{
+  "name": "free-sync",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "本地文件夹与群晖 NAS（WebDAV）同步桌面应用",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "package:mac": "bash scripts/package_mac_dmg.sh",
+    "build:installers": "npm run tauri:build && npm run package:mac"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2",
+    "lucide-react": "^1.88.0",
+    "react": "^18",
+    "react-dom": "^18"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/node": "^22",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "@vitejs/plugin-react": "^4",
+    "typescript": "^5",
+    "vite": "^6"
+  }
+}

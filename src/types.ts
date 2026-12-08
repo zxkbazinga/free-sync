@@ -1,0 +1,60 @@
+export interface ScheduleConfig {
+  kind: "interval" | "daily";
+  minutes: number;
+  time: string;
+}
+
+export interface SyncTask {
+  id: string;
+  name: string;
+  localPath: string;
+  remoteUrl: string;
+  remotePath: string;
+  username: string;
+  password: string;
+  mode: "realtime" | "scheduled" | "bidirectional";
+  schedule: ScheduleConfig | null;
+  exclude: string[];
+  syncDeletions: boolean;
+  acceptInvalidCerts: boolean;
+  enabled: boolean;
+  createdAt: number;
+}
+
+export interface TaskStatus {
+  id: string;
+  state: "idle" | "watching" | "scheduled" | "syncing" | "error" | "disabled";
+  lastSync: number | null;
+  lastError: string | null;
+  progress: number;
+  currentFile: string;
+}
+
+export interface LogEntry {
+  id: string;
+  taskId: string | null;
+  taskName: string;
+  level: "info" | "success" | "warn" | "error";
+  message: string;
+  detail: string | null;
+  timestamp: number;
+}
+
+export interface ConflictRecord {
+  id: string;
+  taskId: string;
+  taskName: string;
+  path: string;
+  action: "localWins" | "remoteWins" | "remoteDeleted" | "localDeleted";
+  backupPath: string;
+  timestamp: number;
+}
+
+export interface Settings {
+  closeToTray: boolean;
+  theme: "system" | "light" | "dark";
+  notifications: boolean;
+  logRetention: number;
+}
+
+export type ViewKey = "overview" | "tasks" | "activity" | "conflicts" | "settings";

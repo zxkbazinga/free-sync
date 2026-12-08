@@ -1,0 +1,217 @@
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+fn default_mode() -> String {
+    "realtime".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_minutes() -> u64 {
+    30
+}
+fn default_time() -> String {
+    "02:00".to_string()
+}
+fn default_theme() -> String {
+    "system".to_string()
+}
+fn default_retention() -> usize {
+    500
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleConfig {
+    /// "interval" 或 "daily"
+    pub kind: String,
+    #[serde(default = "default_minutes")]
+    pub minutes: u64,
+    #[serde(default = "default_time")]
+    pub time: String,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            kind: "interval".to_string(),
+            minutes: default_minutes(),
+            time: default_time(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTask {
+    pub id: String,
+    pub name: String,
+    pub local_path: String,
+    pub remote_url: String,
+    pub remote_path: String,
+    pub username: String,
+    pub password: String,
+    /// "realtime"（单向·实时）、"scheduled"（单向·定时）或 "bidirectional"（双向·定时）
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub schedule: Option<ScheduleConfig>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub sync_deletions: bool,
+    #[serde(default)]
+    pub accept_invalid_certs: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+impl SyncTask {
+    pub fn new() -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            name: "未命名任务".to_string(),
+            local_path: String::new(),
+            remote_url: String::new(),
+            remote_path: String::new(),
+            username: String::new(),
+            password: String::new(),
+            mode: default_mode(),
+            schedule: Some(ScheduleConfig::default()),
+            exclude: Vec::new(),
+            sync_deletions: false,
+            accept_invalid_certs: false,
+            enabled: true,
+            created_at: Utc::now().timestamp_millis(),
+        }
+    }
+
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_true")]
+    pub notifications: bool,
+    #[serde(default = "default_retention")]
+    pub log_retention: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+            theme: default_theme(),
+            notifications: true,
+            log_retention: default_retention(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    #[serde(default)]
+    pub tasks: Vec<SyncTask>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskStatus {
+    pub id: String,
+    /// idle | watching | scheduled | syncing | error | disabled
+    pub state: String,
+    pub last_sync: Option<i64>,
+    pub last_error: Option<String>,
+    pub progress: f64,
+    pub current_file: String,
+}
+
+impl TaskStatus {
+    pub fn new(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            state: "idle".to_string(),
+            last_sync: None,
+            last_error: None,
+            progress: 0.0,
+            current_file: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub id: String,
+    pub task_id: Option<String>,
+    pub task_name: String,
+    /// info | success | warn | error
+    pub level: String,
+    pub message: String,
+    pub detail: Option<String>,
+    pub timestamp: i64,
+}
+
+impl LogEntry {
+    pub fn new(
+        task_id: Option<&str>,
+        task_name: &str,
+        level: &str,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            task_id: task_id.map(str::to_string),
+            task_name: task_name.to_string(),
+            level: level.to_string(),
+            message: message.into(),
+            detail,
+            timestamp: Utc::now().timestamp_millis(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictRecord {
+    pub id: String,
+    pub task_id: String,
+    pub task_name: String,
+    pub path: String,
+    /// remoteWins | localWins | remoteDeleted | localDeleted
+    pub action: String,
+    pub backup_path: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineFile {
+    pub size: u64,
+    pub local_mtime: i64,
+    pub remote_mtime: i64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskBaseline {
+    pub files: std::collections::HashMap<String, BaselineFile>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Baseline {
+    pub tasks: std::collections::HashMap<String, TaskBaseline>,
+}
