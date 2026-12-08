@@ -23,6 +23,9 @@ if [[ ! -d "$APP" ]]; then
   exit 1
 fi
 
+# 先签名（同时清除 quarantine），避免打开时提示“应用已损坏”。
+bash "$ROOT/scripts/sign_macos_app.sh" "$APP"
+
 VERSION="$(node -p "require('$ROOT/package.json').version")"
 case "$(uname -m)" in
   arm64) ARCH_NAME="aarch64" ;;
@@ -35,5 +38,7 @@ mkdir -p "$OUT_DIR"
 DMG="$OUT_DIR/FreeSync_${VERSION}_${ARCH_NAME}.dmg"
 rm -f "$DMG"
 
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 hdiutil create -volname "FreeSync" -srcfolder "$APP" -ov -format UDZO "$DMG"
+xattr -dr com.apple.quarantine "$DMG" 2>/dev/null || true
 echo "已生成安装包: $DMG"

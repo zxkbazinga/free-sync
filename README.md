@@ -41,6 +41,7 @@ npm run build:installers
 
 > macOS 的 dmg 由 `scripts/package_mac_dmg.sh` 用 `hdiutil create -srcfolder` 制作。
 > Tauri 内置的 create-dmg 脚本依赖旧版 hdiutil 行为，在 macOS 27 上会挂载检测失败，因此这里绕开了它。
+> 打包前会对 `.app` 做代码签名并清除隔离属性，避免本机打开时提示“应用已损坏”。
 
 ## 首次使用
 
@@ -76,7 +77,16 @@ git push origin v0.1.0
 
 也可以从 Actions 页面手动触发 `workflow_dispatch`。
 
-macOS 出包未做签名与公证，首次打开可能需要在「系统设置 → 隐私与安全性」中点击「仍要打开」。
+### macOS 签名
+
+CI 默认使用 **ad-hoc 签名** 并清除 `com.apple.quarantine`，可避免本机出现“应用已损坏”的误报。要把安装包发给别的 Mac 使用，仍建议使用 Apple Developer ID 并做公证：
+
+1. 从 Apple Developer 下载「Developer ID Application」证书，导出为 `.p12`。
+2. 在仓库 Settings → Secrets and variables → Actions 中添加：
+   - `MACOS_CERT_P12_BASE64`：`base64 -i cert.p12 | tr -d '\n'` 的结果
+   - `MACOS_CERT_PASSWORD`：p12 密码
+   - `MACOS_SIGNING_IDENTITY`（可选）：证书中的完整身份名称，默认自动匹配 `Developer ID Application`
+3. 重新触发构建，workflow 会用正式证书签名；公证还需额外配置 Apple ID 与 App 专用密码，当前未内置。
 
 ## 目录结构
 
@@ -108,7 +118,7 @@ scripts/generate_icons.py 图标生成脚本
 
 - WebDAV 账号密码保存在本机应用数据目录的 `config.json` 中（未接入系统钥匙串）。请勿在多用户共享的机器上保存敏感凭据。
 - WebDAV 的 `Last-Modified` 精度为秒；时间误差 2.5 秒内且大小相同的文件会被视为一致。
-- macOS 安装包默认未签名，需要手动放行。
+- 未配置 Developer ID 与公证时，macOS 安装包为 ad-hoc 签名；下载到别的 Mac 仍可能被 Gatekeeper 拦截，需要手动放行。
 - 未在 macOS 真机 NAS 环境做端到端回归测试，建议先用测试目录验证。
 
 ## 许可证
