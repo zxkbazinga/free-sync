@@ -10,8 +10,31 @@ permissions:
   contents: write
 
 jobs:
+  # 同版本重新发布时先清掉旧的 Release，避免同名安装包上传冲突
+  prepare-release:
+    name: Prepare release slot
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete existing release for this tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          IDS=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"${TAG}\") | .id")
+          if [ -z "${IDS}" ]; then
+            echo "没有已存在的 Release: ${TAG}"
+            exit 0
+          fi
+          for ID in ${IDS}; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${ID}"
+            echo "已删除旧 Release: ${TAG} (id=${ID})"
+          done
+
   build-macos:
     name: macOS (universal)
+    needs: prepare-release
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +87,7 @@ jobs:
 
   build-windows:
     name: Windows (x86_64)
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +131,7 @@ jobs:
 
   build-linux:
     name: Linux (x86_64)
+    needs: prepare-release
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
