@@ -128,8 +128,8 @@ export function SettingsView({
             </div>
           </div>
           <p className="about-copy">
-            使用 WebDAV 协议与群晖 NAS 通信。支持单向（实时/定时）与双向（定时）同步；
-            双向模式按计划比较两端，以较新版本为准并保留旧版本备份。
+            使用 WebDAV 协议与群晖 NAS 通信。方向和时机可独立选择：单向或双向，
+            配合实时、每 N 分钟或每天固定时间。双向模式以较新版本为准并保留旧版本备份。
           </p>
         </section>
       </div>

@@ -2,14 +2,17 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-fn default_mode() -> String {
-    "realtime".to_string()
-}
 fn default_true() -> bool {
     true
 }
 fn default_minutes() -> u64 {
-    30
+    5
+}
+fn default_direction() -> String {
+    "oneWay".to_string()
+}
+fn default_schedule_kind() -> String {
+    "realtime".to_string()
 }
 fn default_time() -> String {
     "02:00".to_string()
@@ -24,7 +27,8 @@ fn default_retention() -> usize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleConfig {
-    /// "interval" 或 "daily"
+    /// "realtime" | "interval" | "daily"
+    #[serde(default = "default_schedule_kind")]
     pub kind: String,
     #[serde(default = "default_minutes")]
     pub minutes: u64,
@@ -35,7 +39,7 @@ pub struct ScheduleConfig {
 impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
-            kind: "interval".to_string(),
+            kind: default_schedule_kind(),
             minutes: default_minutes(),
             time: default_time(),
         }
@@ -52,11 +56,15 @@ pub struct SyncTask {
     pub remote_path: String,
     pub username: String,
     pub password: String,
-    /// "realtime"（单向·实时）、"scheduled"（单向·定时）或 "bidirectional"（双向·定时）
-    #[serde(default = "default_mode")]
-    pub mode: String,
+    /// "oneWay"（本地 → NAS）或 "twoWay"（两端互相同步）
+    #[serde(default = "default_direction")]
+    pub direction: String,
+    /// 同步时机：实时 / 每 N 分钟 / 每天 HH:MM
     #[serde(default)]
     pub schedule: Option<ScheduleConfig>,
+    /// 兼容旧版本配置中的 mode 字段，加载后迁移到 direction + schedule。
+    #[serde(default, rename = "mode", skip_serializing_if = "Option::is_none")]
+    pub legacy_mode: Option<String>,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -78,14 +86,26 @@ impl SyncTask {
             remote_path: String::new(),
             username: String::new(),
             password: String::new(),
-            mode: default_mode(),
+            direction: default_direction(),
             schedule: Some(ScheduleConfig::default()),
+            legacy_mode: None,
             exclude: Vec::new(),
             sync_deletions: false,
             accept_invalid_certs: false,
             enabled: true,
             created_at: Utc::now().timestamp_millis(),
         }
+    }
+
+    pub fn is_two_way(&self) -> bool {
+        self.direction == "twoWay"
+    }
+
+    pub fn is_realtime(&self) -> bool {
+        self.schedule
+            .as_ref()
+            .map(|schedule| schedule.kind == "realtime")
+            .unwrap_or(true)
     }
 
 }

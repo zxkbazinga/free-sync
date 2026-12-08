@@ -41,7 +41,7 @@ export function shortPath(path: string): string {
 export function scheduleLabel(
   schedule: { kind: string; minutes: number; time: string } | null,
 ): string {
-  if (!schedule) return "未设置";
+  if (!schedule || schedule.kind === "realtime") return "实时";
   return schedule.kind === "daily"
     ? `每天 ${schedule.time}`
     : `每 ${schedule.minutes} 分钟`;

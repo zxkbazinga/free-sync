@@ -199,15 +199,15 @@ export function Dashboard({
           <div className="task-rows">
             {tasks.slice(0, 5).map((task) => {
               const status = statuses[task.id];
-              const isRealtime = task.mode === "realtime";
-              const isBidirectional = task.mode === "bidirectional";
+              const isRealtime = task.schedule?.kind === "realtime";
+              const isTwoWay = task.direction === "twoWay";
               return (
                 <div className="task-row" key={task.id}>
                   <div className={`task-row-icon ${isRealtime ? "live" : "timer"}`}>
-                    {isRealtime ? (
-                      <Zap size={17} />
-                    ) : isBidirectional ? (
+                    {isTwoWay ? (
                       <ArrowLeftRight size={17} />
+                    ) : isRealtime ? (
+                      <Zap size={17} />
                     ) : (
                       <RefreshCw size={17} />
                     )}
@@ -228,9 +228,7 @@ export function Dashboard({
                   </div>
                   <div className="task-row-side">
                     <span className="task-row-time">
-                      {isRealtime
-                        ? "实时"
-                        : `${isBidirectional ? "双向" : "单向"} · ${scheduleLabel(task.schedule)}`}
+                      {`${isTwoWay ? "双向" : "单向"} · ${scheduleLabel(task.schedule)}`}
                     </span>
                     <span className="task-row-sub">{timeAgo(status?.lastSync)}</span>
                   </div>

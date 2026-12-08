@@ -50,7 +50,7 @@ pub fn start_all(app: &AppHandle, state: &Arc<AppState>) {
 
 pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
     state.abort_task(&task.id);
-    let initial_state = if task.mode == "realtime" {
+    let initial_state = if task.is_realtime() {
         "watching"
     } else {
         "scheduled"
@@ -70,7 +70,7 @@ pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
         }
     }));
 
-    if task.mode == "realtime" {
+    if task.is_realtime() {
         let (tx, rx) = mpsc::unbounded_channel::<()>();
         let watch_root = PathBuf::from(&task.local_path);
         match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -123,6 +123,14 @@ pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
                 );
             }
         }
+
+        // 双向实时：本地监听负责即时上传，远端轮询负责发现 NAS 侧的变化。
+        if task.is_two_way() {
+            let (t, s, a) = (task.clone(), state.clone(), app.clone());
+            handles.push(tokio::spawn(async move {
+                remote_poll_loop(&t, &s, &a).await;
+            }));
+        }
     } else {
         let (t, s, a) = (task.clone(), state.clone(), app.clone());
         handles.push(tokio::spawn(async move {
@@ -156,6 +164,18 @@ async fn debounce_loop(
                 Err(_) => break,
             }
         }
+        if let Err(err) = run_once(task, state, app).await {
+            report_error(task, state, app, &err);
+        }
+    }
+}
+
+/// 双向实时模式下轮询远端变化；本地变化仍由 notify 即时触发。
+async fn remote_poll_loop(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(30));
+    ticker.tick().await; // 启动时 already 有一次全量对齐，跳过首个立即 tick。
+    loop {
+        ticker.tick().await;
         if let Err(err) = run_once(task, state, app).await {
             report_error(task, state, app, &err);
         }
@@ -201,7 +221,7 @@ pub async fn run_once(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -
 
     match &result {
         Ok(count) => {
-            let idle_state = if task.mode == "realtime" {
+            let idle_state = if task.is_realtime() {
                 "watching"
             } else {
                 "scheduled"
@@ -410,7 +430,7 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
         .backup_dir(&task.id)
         .join(Local::now().format("%Y%m%d-%H%M%S").to_string());
 
-    let bidirectional = task.mode == "bidirectional";
+    let bidirectional = task.is_two_way();
     let mut decisions: Vec<(String, Action)> = keys
         .into_iter()
         .map(|rel| {

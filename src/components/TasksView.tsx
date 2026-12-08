@@ -21,15 +21,15 @@ interface Props {
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
-const MODE_META = {
-  realtime: { label: "单向 · 实时 · 本地 → NAS", icon: Zap, tone: "live" },
-  scheduled: { label: "单向 · 定时 · 本地 → NAS", icon: RefreshCw, tone: "timer" },
-  bidirectional: {
-    label: "双向 · 定时 · 两端互相同步",
-    icon: ArrowLeftRight,
-    tone: "timer",
-  },
-} as const;
+function modeMeta(task: SyncTask) {
+  const twoWay = task.direction === "twoWay";
+  const realtime = task.schedule?.kind === "realtime";
+  return {
+    label: `${twoWay ? "双向" : "单向"} · ${scheduleLabel(task.schedule)}`,
+    icon: twoWay ? ArrowLeftRight : realtime ? Zap : RefreshCw,
+    tone: realtime ? "live" : "timer",
+  };
+}
 
 export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props) {
   const remove = async (task: SyncTask) => {
@@ -91,7 +91,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
         <div className="task-card-grid">
           {tasks.map((task) => {
             const status = statuses[task.id];
-            const meta = MODE_META[task.mode] ?? MODE_META.realtime;
+            const meta = modeMeta(task);
             const ModeIcon = meta.icon;
             return (
               <article className={`task-card ${task.enabled ? "" : "is-paused"}`} key={task.id}>
@@ -141,8 +141,8 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
 
                 <footer className="task-card-foot">
                   <span className="task-schedule">
-                    {task.mode === "realtime"
-                      ? "文件变化时立即上传"
+                    {task.schedule?.kind === "realtime"
+                      ? "文件变化时立即同步"
                       : scheduleLabel(task.schedule)}
                   </span>
                   <div className="task-actions">

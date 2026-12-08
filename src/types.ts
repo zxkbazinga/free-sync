@@ -1,5 +1,5 @@
 export interface ScheduleConfig {
-  kind: "interval" | "daily";
+  kind: "realtime" | "interval" | "daily";
   minutes: number;
   time: string;
 }
@@ -12,7 +12,7 @@ export interface SyncTask {
   remotePath: string;
   username: string;
   password: string;
-  mode: "realtime" | "scheduled" | "bidirectional";
+  direction: "oneWay" | "twoWay";
   schedule: ScheduleConfig | null;
   exclude: string[];
   syncDeletions: boolean;

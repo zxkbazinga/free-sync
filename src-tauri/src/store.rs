@@ -5,7 +5,36 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
-use crate::models::{AppConfig, Baseline, ConflictRecord};
+use crate::models::{AppConfig, Baseline, ConflictRecord, ScheduleConfig};
+
+/// 把旧版本的单一 mode 字段迁移为 direction + schedule.kind。
+fn migrate_tasks(config: &mut AppConfig) -> bool {
+    let mut changed = false;
+    for task in &mut config.tasks {
+        if let Some(mode) = task.legacy_mode.take() {
+            let (direction, kind) = match mode.as_str() {
+                "realtime" => ("oneWay", "realtime"),
+                "scheduled" => ("oneWay", "interval"),
+                "bidirectional" => ("twoWay", "interval"),
+                _ => ("oneWay", "realtime"),
+            };
+            task.direction = direction.to_string();
+            let schedule = task.schedule.get_or_insert_with(ScheduleConfig::default);
+            schedule.kind = kind.to_string();
+            changed = true;
+        }
+        let schedule = task.schedule.get_or_insert_with(ScheduleConfig::default);
+        if !matches!(schedule.kind.as_str(), "realtime" | "interval" | "daily") {
+            schedule.kind = "realtime".to_string();
+            changed = true;
+        }
+        if schedule.kind == "interval" && schedule.minutes == 0 {
+            schedule.minutes = 5;
+            changed = true;
+        }
+    }
+    changed
+}
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let content = fs::read_to_string(path)?;
@@ -48,7 +77,12 @@ impl Store {
             return AppConfig::default();
         }
         match read_json::<AppConfig>(&path) {
-            Ok(config) => config,
+            Ok(mut config) => {
+                if migrate_tasks(&mut config) {
+                    let _ = self.save_config(&config);
+                }
+                config
+            }
             Err(err) => {
                 eprintln!("读取配置失败（将使用默认配置）: {err:#}");
                 AppConfig::default()
@@ -106,5 +140,30 @@ impl Store {
         drop(file);
         fs::rename(&tmp, path).with_context(|| format!("写入 {:?} 失败", path))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::SyncTask;
+
+    #[test]
+    fn migrates_legacy_mode_to_direction_and_schedule() {
+        let mut config = AppConfig::default();
+        let mut task = SyncTask::new();
+        task.legacy_mode = Some("bidirectional".to_string());
+        config.tasks.push(task);
+
+        assert!(migrate_tasks(&mut config));
+        assert_eq!(config.tasks[0].direction, "twoWay");
+        assert_eq!(
+            config.tasks[0]
+                .schedule
+                .as_ref()
+                .map(|schedule| schedule.kind.as_str()),
+            Some("interval")
+        );
+        assert!(config.tasks[0].legacy_mode.is_none());
     }
 }

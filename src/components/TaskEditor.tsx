@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeftRight,
+  ArrowRight,
   Check,
+  Clock3,
   FolderOpen,
   Info,
   LoaderCircle,
@@ -12,7 +14,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { SyncTask } from "../types";
+import type { ScheduleConfig, SyncTask } from "../types";
 import { Toggle } from "./ui";
 
 interface Props {
@@ -31,8 +33,8 @@ function blankTask(): SyncTask {
     remotePath: "Sync",
     username: "",
     password: "",
-    mode: "realtime",
-    schedule: { kind: "interval", minutes: 30, time: "02:00" },
+    direction: "oneWay",
+    schedule: { kind: "realtime", minutes: 5, time: "02:00" },
     exclude: [],
     syncDeletions: false,
     acceptInvalidCerts: false,
@@ -60,6 +62,15 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
   const update = <K extends keyof SyncTask>(key: K, value: SyncTask[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
     setTestResult(null);
+  };
+
+  const schedule: ScheduleConfig = form.schedule ?? {
+    kind: "realtime",
+    minutes: 5,
+    time: "02:00",
+  };
+  const updateSchedule = (patch: Partial<ScheduleConfig>) => {
+    update("schedule", { ...schedule, ...patch });
   };
 
   const pickFolder = async () => {
@@ -144,31 +155,23 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
           </div>
 
           <div className="form-section">
-            <h3>同步方式</h3>
+            <h3>同步方向</h3>
             <div className="mode-grid">
               <button
-                className={`mode-option ${form.mode === "realtime" ? "selected" : ""}`}
-                onClick={() => update("mode", "realtime")}
+                className={`mode-option ${form.direction === "oneWay" ? "selected" : ""}`}
+                onClick={() => update("direction", "oneWay")}
               >
-                <span className="mode-icon"><Zap size={18} /></span>
-                <strong>单向 · 实时</strong>
-                <small>本地变化立即上传，NAS 新文件不下载</small>
+                <span className="mode-icon"><ArrowRight size={18} /></span>
+                <strong>单向同步</strong>
+                <small>本地 → NAS，NAS 上的新文件不会下载到本地</small>
               </button>
               <button
-                className={`mode-option ${form.mode === "scheduled" ? "selected" : ""}`}
-                onClick={() => update("mode", "scheduled")}
-              >
-                <span className="mode-icon"><RefreshCw size={18} /></span>
-                <strong>单向 · 定时</strong>
-                <small>按计划把本地变更上传到 NAS</small>
-              </button>
-              <button
-                className={`mode-option ${form.mode === "bidirectional" ? "selected" : ""}`}
-                onClick={() => update("mode", "bidirectional")}
+                className={`mode-option ${form.direction === "twoWay" ? "selected" : ""}`}
+                onClick={() => update("direction", "twoWay")}
               >
                 <span className="mode-icon"><ArrowLeftRight size={18} /></span>
-                <strong>双向 · 定时</strong>
-                <small>按计划比较两端，较新的一方覆盖另一方</small>
+                <strong>双向同步</strong>
+                <small>两端互相同步，以较新的一方为准</small>
               </button>
             </div>
           </div>
@@ -250,62 +253,79 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
             </div>
           </div>
 
-          {form.mode !== "realtime" && (
-            <div className="form-section">
-              <h3>同步计划</h3>
-              <div className="segmented">
-                <button
-                  className={form.schedule?.kind === "interval" ? "active" : ""}
-                  onClick={() =>
-                    update("schedule", { kind: "interval", minutes: 30, time: "02:00" })
-                  }
-                >
-                  按间隔
-                </button>
-                <button
-                  className={form.schedule?.kind === "daily" ? "active" : ""}
-                  onClick={() =>
-                    update("schedule", { kind: "daily", minutes: 30, time: "02:00" })
-                  }
-                >
-                  每天固定时间
-                </button>
-              </div>
-              {form.schedule?.kind === "daily" ? (
-                <label className="field field-sm">
-                  <span>执行时间（24 小时制）</span>
-                  <input
-                    type="time"
-                    value={form.schedule.time}
-                    onChange={(event) =>
-                      update("schedule", {
-                        kind: "daily",
-                        minutes: form.schedule?.minutes ?? 30,
-                        time: event.target.value,
-                      })
-                    }
-                  />
-                </label>
-              ) : (
+          <div className="form-section">
+            <h3>同步时机</h3>
+            <div className="segmented">
+              <button
+                className={schedule.kind === "realtime" ? "active" : ""}
+                onClick={() => updateSchedule({ kind: "realtime" })}
+              >
+                <Zap size={14} /> 实时
+              </button>
+              <button
+                className={schedule.kind === "interval" ? "active" : ""}
+                onClick={() => updateSchedule({ kind: "interval" })}
+              >
+                <RefreshCw size={14} /> 每 N 分钟
+              </button>
+              <button
+                className={schedule.kind === "daily" ? "active" : ""}
+                onClick={() => updateSchedule({ kind: "daily" })}
+              >
+                <Clock3 size={14} /> 每天固定时间
+              </button>
+            </div>
+
+            {schedule.kind === "interval" && (
+              <>
                 <label className="field field-sm">
                   <span>每隔多少分钟同步一次</span>
                   <input
                     type="number"
                     min={1}
                     max={10080}
-                    value={form.schedule?.minutes ?? 30}
+                    value={schedule.minutes}
                     onChange={(event) =>
-                      update("schedule", {
-                        kind: "interval",
+                      updateSchedule({
                         minutes: Math.max(1, Number(event.target.value) || 1),
-                        time: form.schedule?.time ?? "02:00",
                       })
                     }
                   />
                 </label>
-              )}
-            </div>
-          )}
+                <div className="preset-row">
+                  {[5, 15, 30, 60].map((minutes) => (
+                    <button
+                      key={minutes}
+                      className={schedule.minutes === minutes ? "active" : ""}
+                      onClick={() => updateSchedule({ minutes })}
+                    >
+                      每 {minutes} 分钟
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {schedule.kind === "daily" && (
+              <label className="field field-sm">
+                <span>执行时间（24 小时制）</span>
+                <input
+                  type="time"
+                  value={schedule.time}
+                  onChange={(event) => updateSchedule({ time: event.target.value })}
+                />
+              </label>
+            )}
+
+            {schedule.kind === "realtime" && (
+              <div className="notice">
+                <Info size={15} />
+                {form.direction === "twoWay"
+                  ? "本地变化立即同步；同时每 30 秒轮询 NAS，发现远端变化后自动下载。"
+                  : "本地文件变化后立即上传；NAS 上的变化不会自动下载到本地。"}
+              </div>
+            )}
+          </div>
 
           <div className="form-section">
             <h3>高级选项</h3>
