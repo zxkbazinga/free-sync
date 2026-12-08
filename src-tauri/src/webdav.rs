@@ -25,6 +25,54 @@ const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
   <d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:displayname/>
 </d:prop></d:propfind>"#;
 
+/// 把错误连同底层原因拼成一行，避免界面只看到最外层提示。
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut current = err.source();
+    while let Some(source) = current {
+        let text = source.to_string();
+        if !parts.contains(&text) {
+            parts.push(text);
+        }
+        current = source.source();
+    }
+    parts.join("：")
+}
+
+/// 目录在错误信息里的可读名称，空字符串表示任务根目录。
+fn describe_dir(relative: &str) -> String {
+    if relative.is_empty() {
+        "任务根目录".to_string()
+    } else {
+        relative.to_string()
+    }
+}
+
+/// 区分「证书校验失败」与其它网络错误，前者给出可直接操作的提示。
+fn transport_error(err: reqwest::Error, relative: &str) -> anyhow::Error {
+    let detail = error_chain(&err);
+    let lower = detail.to_lowercase();
+    let cert_related = lower.contains("certificate")
+        || lower.contains("unknownissuer")
+        || lower.contains("certnotvalidforname")
+        || lower.contains("invalid peer")
+        || lower.contains("handshake");
+    if cert_related {
+        anyhow!(
+            "证书校验失败，NAS 使用的是自签名或不匹配的 HTTPS 证书。请打开「允许自签名证书」后重试（详情：{detail}）"
+        )
+    } else {
+        anyhow!(
+            "连接 WebDAV 目录 {} 失败：{detail}",
+            describe_dir(relative)
+        )
+    }
+}
+
+fn action_error(action: &str, target: &str, err: reqwest::Error) -> anyhow::Error {
+    anyhow!("{action} {target:?} 失败：{}", error_chain(&err))
+}
+
 #[derive(Clone)]
 pub struct WebDavClient {
     client: Client,
@@ -113,15 +161,24 @@ impl WebDavClient {
             .body(PROPFIND_BODY)
             .send()
             .await
-            .with_context(|| format!("连接 WebDAV 目录 {relative:?} 失败"))?;
+            .map_err(|err| transport_error(err, relative))?;
 
         let status = response.status();
         if !status.is_success() {
+            let hint = match status.as_u16() {
+                401 => "用户名或密码不正确，也可能是该账号未开启 WebDAV 权限",
+                403 => "该账号没有访问此目录的权限",
+                404 => "远端目录不存在，请检查「远端目录」填写是否与 NAS 上的共享文件夹一致",
+                405 | 409 => "远端目录不可访问，请检查「远端目录」是否正确",
+                _ => "服务器返回了错误状态",
+            };
             let body = response.text().await.unwrap_or_default();
             bail!(
-                "WebDAV 目录 {relative:?} 返回 HTTP {} {}",
+                "WebDAV 目录 {} 返回 HTTP {}（{}）{}",
+                describe_dir(relative),
                 status.as_u16(),
-                body.chars().take(160).collect::<String>()
+                hint,
+                body.chars().take(120).collect::<String>()
             );
         }
 
@@ -177,7 +234,7 @@ impl WebDavClient {
             .request(Method::GET, relative)?
             .send()
             .await
-            .with_context(|| format!("下载 {relative:?} 失败"))?;
+            .map_err(|err| action_error("下载", relative, err))?;
         let status = response.status();
         if !status.is_success() {
             bail!("下载 {relative:?} 失败: HTTP {}", status.as_u16());
@@ -193,7 +250,7 @@ impl WebDavClient {
             .body(data.to_vec())
             .send()
             .await
-            .with_context(|| format!("上传 {relative:?} 失败"))?;
+            .map_err(|err| action_error("上传", relative, err))?;
         let status = response.status();
         if !status.is_success() {
             bail!("上传 {relative:?} 失败: HTTP {}", status.as_u16());
@@ -206,7 +263,7 @@ impl WebDavClient {
             .request(Method::from_bytes(b"MKCOL").map_err(|e| anyhow!(e.to_string()))?, relative)?
             .send()
             .await
-            .with_context(|| format!("创建远端目录 {relative:?} 失败"))?;
+            .map_err(|err| action_error("创建远端目录", relative, err))?;
         let status = response.status();
         // 405 Method Not Allowed 表示目录已存在，属于正常情况
         if !status.is_success() && status != StatusCode::METHOD_NOT_ALLOWED {
@@ -225,7 +282,7 @@ impl WebDavClient {
             .request(method, relative)?
             .send()
             .await
-            .with_context(|| format!("删除远端 {relative:?} 失败"))?;
+            .map_err(|err| action_error("删除远端", relative, err))?;
         let status = response.status();
         if !status.is_success() && status != StatusCode::NOT_FOUND {
             bail!("删除远端 {relative:?} 失败: HTTP {}", status.as_u16());
