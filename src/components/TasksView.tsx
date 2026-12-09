@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import {
+  currentFileLabel,
   formatBytes,
   formatSpeed,
   isFailedState,
@@ -56,7 +57,8 @@ function transferText(status?: TaskStatus) {
       ? "传输中"
       : formatSpeed(0);
   const done = status.bytesDone ? formatBytes(status.bytesDone) : "";
-  return { percent, speed, done, scanning };
+  const file = status.currentFile ?? "";
+  return { percent, speed, done, scanning, file };
 }
 
 export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props) {
@@ -194,6 +196,12 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   <div className="task-error-box">{status.lastError}</div>
                 ) : null}
 
+                {transfer?.file ? (
+                  <div className="current-file-line" title={transfer.file}>
+                    正在同步：{currentFileLabel(transfer.file)}
+                  </div>
+                ) : null}
+
                 {transfer ? (
                   <div className="progress-line">
                     <span style={{ width: `${transfer.percent}%` }} />
@@ -252,6 +260,11 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                     <span title={`${task.localPath} → ${task.remoteUrl}/${task.remotePath}`}>
                       {meta.label} · {shortPath(task.localPath)}
                     </span>
+                    {transfer?.file ? (
+                      <em className="current-file-line" title={transfer.file}>
+                        正在同步：{currentFileLabel(transfer.file)}
+                      </em>
+                    ) : null}
                     {isFailedState(status?.state) && status.lastError ? (
                       <em className="task-list-error" title={status.lastError}>
                         {status.lastError}

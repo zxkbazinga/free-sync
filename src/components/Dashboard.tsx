@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import {
+  currentFileLabel,
   formatBytes,
   formatClock,
   formatSpeed,
@@ -44,6 +45,10 @@ export function Dashboard({
   const activeTasks = tasks.filter((task) => task.enabled);
   const errors = activeTasks.filter((task) => isFailedState(statuses[task.id]?.state));
   const syncing = activeTasks.filter((task) => statuses[task.id]?.state === "syncing");
+  // 多个任务同时同步时，概览只展示第一个正在处理的文件名。
+  const syncingFile = syncing
+    .map((task) => statuses[task.id]?.currentFile ?? "")
+    .find(Boolean) ?? "";
   const lastSync = activeTasks
     .map((task) => statuses[task.id]?.lastSync ?? 0)
     .reduce((a, b) => Math.max(a, b), 0);
@@ -146,8 +151,12 @@ export function Dashboard({
                   ? totalSpeed > 0
                     ? `正在处理 ${syncing.length} 个任务 · 已传输 ${formatBytes(bytesDone)}${
                         bytesTotal ? ` / ${formatBytes(bytesTotal)}` : ""
-                      } · 当前 ${formatSpeed(totalSpeed)}`
-                    : `正在处理 ${syncing.length} 个任务 · 正在比对本地与 NAS 的文件清单…`
+                      } · 当前 ${formatSpeed(totalSpeed)}${
+                        syncingFile ? ` · 正在处理 ${currentFileLabel(syncingFile)}` : ""
+                      }`
+                    : `正在处理 ${syncing.length} 个任务 · 正在比对本地与 NAS 的文件清单…${
+                        syncingFile ? ` 当前 ${currentFileLabel(syncingFile)}` : ""
+                      }`
                   : errors.length
                     ? `${errors.length} 个任务同步失败，正在自动重试；若持续失败请检查 WebDAV 地址或凭据。`
                     : "本地文件夹与群晖 NAS 保持同步，你可以放心继续工作。"}
@@ -274,6 +283,11 @@ export function Dashboard({
                       <span className="arrow">→</span>
                       <span>{shortPath(task.remoteUrl + "/" + task.remotePath)}</span>
                     </div>
+                    {status?.state === "syncing" && status.currentFile ? (
+                      <div className="current-file-line" title={status.currentFile}>
+                        正在同步：{currentFileLabel(status.currentFile)}
+                      </div>
+                    ) : null}
                     {isFailedState(status?.state) && status.lastError ? (
                       <div className="task-row-error">{status.lastError}</div>
                     ) : null}

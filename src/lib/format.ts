@@ -54,6 +54,14 @@ export function formatSpeed(bps: number): string {
   return `${formatBytes(bps)}/s`;
 }
 
+/** 当前同步文件：相对路径可能很长，界面只留最后两级，完整路径放在 title 里。 */
+export function currentFileLabel(path: string): string {
+  if (!path) return "";
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  if (parts.length <= 2) return path;
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
 export function shortPath(path: string): string {
   if (!path) return "未选择";
   const parts = path.split(/[\\/]/).filter(Boolean);

@@ -372,6 +372,20 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 同步中正在处理的文件：路径过长时省略，鼠标悬停看完整相对路径 */
+.current-file-line {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 500;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .task-list-cell { min-width: 0; }
 .task-list-progress { display: flex; flex-direction: column; gap: 4px; }
 .task-list-rate { font-size: 11.5px; font-weight: 600; }

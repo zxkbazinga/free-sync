@@ -711,7 +711,11 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
             } else {
                 processed as f64 / total as f64
             };
-            s.current_file = rel.clone();
+            // 未变更的文件也会进入 decisions（用于写基线），不要让它刷屏；
+            // 只展示真正在上传/下载/创建/删除的那个文件。
+            if *action != Action::Skip {
+                s.current_file = rel.clone();
+            }
         });
 
         let l = local.get(rel);
