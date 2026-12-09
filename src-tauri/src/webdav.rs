@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,16 @@ const PART_SUFFIX: &str = ".freesync-part";
 /// 判断是否为上传中断留下的中间文件（只匹配文件名，目录名带同样后缀不算）。
 fn is_part_file(path: &str) -> bool {
     path.rsplit('/').next().unwrap_or(path).ends_with(PART_SUFFIX)
+}
+
+/// PROPFIND Depth:1 会连「所请求目录自身」一起返回。子目录的自身 href
+/// 解析后恰好等于该目录的相对路径，若不剔除，递归列举会把它当成新的
+/// 子目录反复入队，形成死循环（界面就一直停在「比对文件清单」）。
+fn is_self_entry(dir: &str, entry: &DavEntry) -> bool {
+    let current = dir.trim_matches('/');
+    entry.is_dir
+        && !current.is_empty()
+        && entry.path.trim_matches('/') == current
 }
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -117,7 +128,10 @@ impl WebDavClient {
 
         let client = Client::builder()
             .danger_accept_invalid_certs(accept_invalid_certs)
-            .timeout(Duration::from_secs(180))
+            // 连不上时 10 秒就失败，不要让用户对着「扫描中」等三分钟；
+            // 单个请求整体上限 120 秒，兼顾大文件上传。
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
             .build()
             .context("创建 HTTP 客户端失败")?;
 
@@ -196,7 +210,10 @@ impl WebDavClient {
         let mut entries = parse_multistatus(&body, &self.base)?;
         // 上传中断留下的中间文件不参与同步，否则双向任务会把半截文件
         // 当成「远端更新」下载回来覆盖本地完整文件。
-        entries.retain(|entry| !is_part_file(&entry.path));
+        // 同时剔除「当前目录自身」，避免递归列举无限入队。
+        entries.retain(|entry| {
+            !is_part_file(&entry.path) && !is_self_entry(relative, entry)
+        });
         Ok(entries)
     }
 
@@ -227,11 +244,17 @@ impl WebDavClient {
             .and_then(|entry| entry.modified))
     }
 
-    /// 递归列出全部文件与目录
+    /// 递归列出全部文件与目录。用 visited 去重兜底：服务端 href 写法差异、
+    /// 大小写或符号链接都不应让同一个目录被反复列举。
     pub async fn list_recursive(&self, root: &str) -> Result<Vec<DavEntry>> {
         let mut all = Vec::new();
+        let mut visited: HashSet<String> = HashSet::new();
         let mut queue = vec![root.to_string()];
         while let Some(dir) = queue.pop() {
+            let key = dir.trim_matches('/').to_string();
+            if !visited.insert(key) {
+                continue;
+            }
             let entries = self.list_dir(&dir).await?;
             for entry in entries {
                 if entry.is_dir {
@@ -670,5 +693,153 @@ mod tests {
         assert!(is_part_file("Photos/a.jpg.freesync-part"));
         assert!(!is_part_file("Photos/a.jpg"));
         assert!(!is_part_file("Photos/cache.freesync-part/a.jpg"));
+    }
+
+    /// 群晖对子目录的 PROPFIND Depth:1 会连该目录自身一起返回；
+    /// 递归列举必须剔除它，否则同一个目录会被反复入队形成死循环。
+    #[test]
+    fn filters_self_entry_of_subdirectory() {
+        let base = Url::parse("https://nas.example.com/home/Backup/work/").unwrap();
+        let base_trimmed = decode_path(base.path()).trim_end_matches('/').to_string();
+        let rel = relative_from_href(
+            "/home/Backup/work/%e7%99%bb%e8%ae%b0/",
+            &base,
+            &base_trimmed,
+        );
+        assert_eq!(rel.as_deref(), Some("登记"));
+
+        let entry = DavEntry {
+            path: rel.unwrap(),
+            is_dir: true,
+            size: 0,
+            modified: None,
+        };
+        assert!(is_self_entry("登记", &entry));
+        assert!(is_self_entry("/登记/", &entry));
+        assert!(!is_self_entry("", &entry), "根请求的自身条目已由 href 解析排除");
+        assert!(!is_self_entry("其它目录", &entry));
+
+        let file = DavEntry {
+            path: "登记".to_string(),
+            is_dir: false,
+            size: 1,
+            modified: None,
+        };
+        assert!(!is_self_entry("登记", &file), "同名普通文件不能被误删");
+    }
+
+    /// 端到端回归：模拟群晖「根目录含子目录，子目录 PROPFIND 只返回自身」，
+    /// 递归列举必须正常结束而不是无限打请求。
+    #[tokio::test]
+    async fn list_recursive_terminates_on_self_href() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        fn collection(href: &str) -> String {
+            format!(
+                "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            )
+        }
+
+        fn xml_for(path: &str) -> String {
+            let body = if path.starts_with("/webdav/sub") {
+                // 空子目录：服务端只返回它自己，正是导致死循环的响应。
+                collection("/webdav/sub/")
+            } else {
+                format!(
+                    "{}{}{}",
+                    collection("/webdav/"),
+                    collection("/webdav/sub/"),
+                    "<D:response><D:href>/webdav/a.txt</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>5</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                )
+            };
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">{body}</D:multistatus>"
+            )
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut count = 0usize;
+            let mut last = Instant::now();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        socket.set_nonblocking(false).ok();
+                        socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
+                        let mut raw = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let header_end = loop {
+                            let n = match socket.read(&mut chunk) {
+                                Ok(0) | Err(_) => break raw.len(),
+                                Ok(n) => n,
+                            };
+                            raw.extend_from_slice(&chunk[..n]);
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos;
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                        let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        let declared: usize = head
+                            .lines()
+                            .find_map(|line| {
+                                let lower = line.trim().to_ascii_lowercase();
+                                let value = lower.strip_prefix("content-length:")?;
+                                value.trim().parse().ok()
+                            })
+                            .unwrap_or(0);
+                        let body_start = header_end + 4;
+                        while raw.len().saturating_sub(body_start) < declared {
+                            let n = socket.read(&mut chunk).unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&chunk[..n]);
+                        }
+                        count += 1;
+                        last = Instant::now();
+                        let data = xml_for(&path);
+                        let reply = format!(
+                            "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            data.len(),
+                            data
+                        );
+                        let _ = socket.write_all(reply.as_bytes());
+                        let _ = socket.flush();
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if count >= 2 && last.elapsed() > Duration::from_millis(300) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+            count
+        });
+
+        let client =
+            WebDavClient::new(&format!("http://{addr}/webdav"), "", "u", "p", false).unwrap();
+        let entries = tokio::time::timeout(Duration::from_secs(3), client.list_recursive(""))
+            .await
+            .expect("递归列举不应卡住（疑似死循环）")
+            .expect("列举应成功");
+        let count = server.join().unwrap();
+
+        assert!(count <= 3, "递归列举请求数异常: {count}");
+        assert!(entries.iter().any(|e| e.path == "sub" && e.is_dir));
+        assert!(entries.iter().any(|e| e.path == "a.txt" && !e.is_dir));
+        assert_eq!(
+            entries.iter().filter(|e| e.path == "sub").count(),
+            1,
+            "子目录自身不应被重复计入"
+        );
     }
 }
