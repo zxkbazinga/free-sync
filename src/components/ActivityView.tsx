@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { RotateCcw, Search, ScrollText } from "lucide-react";
-import { api } from "../lib/api";
 import { formatClock, formatDateTime } from "../lib/format";
 import type { LogEntry } from "../types";
 import { EmptyState, SectionTitle } from "./ui";
@@ -15,10 +14,10 @@ const FILTERS = [
 
 interface Props {
   logs: LogEntry[];
-  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
+  onClearLogs: () => void;
 }
 
-export function ActivityView({ logs, onNotify }: Props) {
+export function ActivityView({ logs, onClearLogs }: Props) {
   const [filter, setFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
 
@@ -31,23 +30,13 @@ export function ActivityView({ logs, onNotify }: Props) {
     });
   }, [logs, filter, query]);
 
-  const clear = async () => {
-    if (!window.confirm("确定清空传输记录吗？冲突备份不会受影响。")) return;
-    try {
-      await api.clearLogs();
-      onNotify("传输记录已清空", "success");
-    } catch (error) {
-      onNotify(`清空失败：${String(error)}`, "error");
-    }
-  };
-
   return (
     <div className="view">
       <SectionTitle
         title="传输记录"
         subtitle="所有上传、下载与冲突处理都会记录在这里"
         action={
-          <button className="btn btn-secondary" onClick={clear} disabled={logs.length === 0}>
+          <button className="btn btn-secondary" onClick={onClearLogs} disabled={logs.length === 0}>
             <RotateCcw size={15} /> 清空记录
           </button>
         }

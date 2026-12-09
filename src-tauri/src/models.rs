@@ -247,3 +247,29 @@ pub struct TaskBaseline {
 pub struct Baseline {
     pub tasks: std::collections::HashMap<String, TaskBaseline>,
 }
+
+/// 本地冲突备份目录的占用情况。备份只写本机，不上传 NAS。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupStats {
+    pub root: String,
+    pub exists: bool,
+    pub bytes: u64,
+    pub files: u64,
+    pub expired_bytes: u64,
+    pub expired_files: u64,
+    pub retention_days: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupResult {
+    pub deleted_files: u64,
+    pub deleted_bytes: u64,
+    pub failed_files: u64,
+    pub removed_records: u64,
+    pub removed_ids: Vec<String>,
+    /// 实际删掉的备份文件路径，仅供后端同步失效的冲突记录，不下发前端。
+    #[serde(skip)]
+    pub deleted_paths: Vec<String>,
+}

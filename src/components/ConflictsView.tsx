@@ -40,9 +40,10 @@ const ACTION_META: Record<
 interface Props {
   conflicts: ConflictRecord[];
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
+  onRemove: (id: string) => void;
 }
 
-export function ConflictsView({ conflicts, onNotify }: Props) {
+export function ConflictsView({ conflicts, onNotify, onRemove }: Props) {
   const openBackup = async (path: string) => {
     try {
       await api.revealPath(path);
@@ -54,6 +55,7 @@ export function ConflictsView({ conflicts, onNotify }: Props) {
   const removeRecord = async (id: string) => {
     try {
       await api.deleteConflict(id);
+      onRemove(id);
       onNotify("记录已移除，备份文件仍保留在磁盘上", "success");
     } catch (error) {
       onNotify(`删除失败：${String(error)}`, "error");

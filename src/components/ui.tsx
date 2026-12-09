@@ -144,10 +144,14 @@ export function Toast({
   tone?: "info" | "success" | "error";
   onClose: () => void;
 }) {
+  // onClose 用 ref 保存：同步期间状态事件会高频触发父组件重渲染，
+  // 若把它放进依赖数组，计时器会被反复重置，提示条永远不消失。
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
   React.useEffect(() => {
-    const timer = window.setTimeout(onClose, 3600);
+    const timer = window.setTimeout(() => onCloseRef.current(), 3600);
     return () => window.clearTimeout(timer);
-  }, [message, onClose]);
+  }, [message]);
 
   return (
     <div className={`toast toast-${tone}`} role="status">

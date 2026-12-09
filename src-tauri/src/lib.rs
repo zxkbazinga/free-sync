@@ -140,6 +140,8 @@ pub fn run() {
             commands::clear_logs,
             commands::get_conflicts,
             commands::delete_conflict,
+            commands::get_backup_stats,
+            commands::cleanup_backups,
             commands::test_connection,
             commands::save_task,
             commands::delete_task,

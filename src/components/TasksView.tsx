@@ -29,6 +29,7 @@ interface Props {
   statuses: Record<string, TaskStatus>;
   onCreate: () => void;
   onEdit: (task: SyncTask) => void;
+  onTasksChange: (tasks: SyncTask[]) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -61,33 +62,52 @@ function transferText(status?: TaskStatus) {
   return { percent, speed, done, scanning, file };
 }
 
-export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props) {
+export function TasksView({
+  tasks,
+  statuses,
+  onCreate,
+  onEdit,
+  onTasksChange,
+  onNotify,
+}: Props) {
   const [view, setView] = useState<ViewMode>(() =>
     localStorage.getItem(VIEW_KEY) === "list" ? "list" : "card",
   );
+  // 写操作进行中锁住该任务的按钮，避免连点产生竞态。
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     localStorage.setItem(VIEW_KEY, view);
   }, [view]);
 
   const remove = async (task: SyncTask) => {
+    if (busyId) return;
     if (!window.confirm(`确定删除任务「${task.name}」吗？已保存的冲突备份不会被删除。`)) {
       return;
     }
+    setBusyId(task.id);
     try {
-      await api.deleteTask(task.id);
+      const next = await api.deleteTask(task.id);
+      onTasksChange(next);
       onNotify("任务已删除", "success");
     } catch (error) {
       onNotify(`删除失败：${String(error)}`, "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
   const toggle = async (task: SyncTask, enabled: boolean) => {
+    if (busyId) return;
+    setBusyId(task.id);
     try {
-      await api.setTaskEnabled(task.id, enabled);
+      const next = await api.setTaskEnabled(task.id, enabled);
+      onTasksChange(next);
       onNotify(enabled ? "任务已启用" : "任务已暂停", "success");
     } catch (error) {
       onNotify(`操作失败：${String(error)}`, "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -150,6 +170,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
             const meta = modeMeta(task);
             const ModeIcon = meta.icon;
             const transfer = transferText(status);
+            const busy = busyId === task.id;
             return (
               <article className={`task-card ${task.enabled ? "" : "is-paused"}`} key={task.id}>
                 <header className="task-card-head">
@@ -163,6 +184,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   <Toggle
                     checked={task.enabled}
                     onChange={(value) => toggle(task, value)}
+                    disabled={busy}
                     label={`启用 ${task.name}`}
                   />
                 </header>
@@ -218,7 +240,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                     <button
                       className="icon-btn"
                       title="立即同步"
-                      disabled={!task.enabled}
+                      disabled={!task.enabled || busy}
                       onClick={() => sync(task)}
                     >
                       <RefreshCw size={16} />
@@ -226,7 +248,12 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                     <button className="icon-btn" title="编辑" onClick={() => onEdit(task)}>
                       <Pencil size={16} />
                     </button>
-                    <button className="icon-btn danger" title="删除" onClick={() => remove(task)}>
+                    <button
+                      className="icon-btn danger"
+                      title="删除"
+                      disabled={busy}
+                      onClick={() => remove(task)}
+                    >
                       <Trash2 size={16} />
                     </button>
                   </div>
@@ -249,6 +276,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
             const meta = modeMeta(task);
             const ModeIcon = meta.icon;
             const transfer = transferText(status);
+            const busy = busyId === task.id;
             return (
               <div className={`task-list-row ${task.enabled ? "" : "is-paused"}`} key={task.id}>
                 <div className="task-list-name">
@@ -299,12 +327,13 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   <Toggle
                     checked={task.enabled}
                     onChange={(value) => toggle(task, value)}
+                    disabled={busy}
                     label={`启用 ${task.name}`}
                   />
                   <button
                     className="icon-btn"
                     title="立即同步"
-                    disabled={!task.enabled}
+                    disabled={!task.enabled || busy}
                     onClick={() => sync(task)}
                   >
                     <RefreshCw size={16} />
@@ -312,7 +341,12 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   <button className="icon-btn" title="编辑" onClick={() => onEdit(task)}>
                     <Pencil size={16} />
                   </button>
-                  <button className="icon-btn danger" title="删除" onClick={() => remove(task)}>
+                  <button
+                    className="icon-btn danger"
+                    title="删除"
+                    disabled={busy}
+                    onClick={() => remove(task)}
+                  >
                     <Trash2 size={16} />
                   </button>
                 </div>

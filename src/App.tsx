@@ -10,6 +10,7 @@ import { TasksView } from "./components/TasksView";
 import { Toast } from "./components/ui";
 import { api, events } from "./lib/api";
 import type {
+  CleanupResult,
   ConflictRecord,
   LogEntry,
   Settings,
@@ -48,6 +49,35 @@ export default function App() {
 
   const notify = useCallback((message: string, tone: ToastTone = "info") => {
     setToast({ id: Date.now() + Math.random(), message, tone });
+  }, []);
+
+  const closeToast = useCallback(() => setToast(null), []);
+
+  // 后端删除后同步移除前端缓存，否则记录会一直留在页面上直到重启应用。
+  const removeConflict = useCallback((id: string) => {
+    setConflicts((current) => current.filter((record) => record.id !== id));
+  }, []);
+
+  // 清理备份后，后端会把指向已删除文件的冲突记录一并移除，前端跟着同步。
+  const handleCleanupDone = useCallback((result: CleanupResult) => {
+    if (!result.removedIds.length) return;
+    const removed = new Set(result.removedIds);
+    setConflicts((current) =>
+      current.filter((record) => !removed.has(record.id)),
+    );
+  }, []);
+
+  // 所有任务写操作（保存/删除/启停）都返回更新后的任务列表；
+  // 统一用它刷新前端，避免「后端已生效、界面不变，必须重启才看到」。
+  // 顺便清掉已删除任务遗留的状态。
+  const applyTasks = useCallback((next: SyncTask[]) => {
+    setTasks(next);
+    const ids = new Set(next.map((task) => task.id));
+    setStatuses((current) =>
+      Object.fromEntries(
+        Object.entries(current).filter(([id]) => ids.has(id)),
+      ),
+    );
   }, []);
 
   const refresh = useCallback(async () => {
@@ -160,7 +190,7 @@ export default function App() {
   };
 
   const clearLogs = async () => {
-    if (!window.confirm("确定清空传输记录吗？")) return;
+    if (!window.confirm("确定清空传输记录吗？冲突备份不会受影响。")) return;
     try {
       await api.clearLogs();
       setLogs([]);
@@ -212,12 +242,19 @@ export default function App() {
             statuses={statuses}
             onCreate={() => setEditor({ task: null })}
             onEdit={(task) => setEditor({ task })}
+            onTasksChange={applyTasks}
             onNotify={notify}
           />
         )}
-        {view === "activity" && <ActivityView logs={logs} onNotify={notify} />}
+        {view === "activity" && (
+          <ActivityView logs={logs} onClearLogs={clearLogs} />
+        )}
         {view === "conflicts" && (
-          <ConflictsView conflicts={conflicts} onNotify={notify} />
+          <ConflictsView
+            conflicts={conflicts}
+            onNotify={notify}
+            onRemove={removeConflict}
+          />
         )}
         {view === "settings" && (
           <SettingsView
@@ -227,6 +264,8 @@ export default function App() {
             onChange={changeSettings}
             onAutoStartChange={changeAutoStart}
             onClearLogs={clearLogs}
+            onCleanupDone={handleCleanupDone}
+            onNotify={notify}
           />
         )}
       </main>
@@ -235,9 +274,9 @@ export default function App() {
         <TaskEditor
           task={editor.task}
           onClose={() => setEditor(null)}
-          onSaved={async () => {
+          onSaved={(nextTasks) => {
             setEditor(null);
-            await refresh();
+            applyTasks(nextTasks);
           }}
           onNotify={notify}
         />
@@ -248,7 +287,7 @@ export default function App() {
           key={toast.id}
           message={toast.message}
           tone={toast.tone}
-          onClose={() => setToast(null)}
+          onClose={closeToast}
         />
       )}
     </div>

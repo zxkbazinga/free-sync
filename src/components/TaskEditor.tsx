@@ -20,7 +20,7 @@ import { Toggle } from "./ui";
 interface Props {
   task: SyncTask | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (tasks: SyncTask[]) => void;
   onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -119,8 +119,8 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
     }
     setSaving(true);
     try {
-      await api.saveTask(form);
-      onSaved();
+      const nextTasks = await api.saveTask(form);
+      onSaved(nextTasks);
       onNotify(task ? "任务已更新" : "任务已创建", "success");
     } catch (error) {
       onNotify(`保存失败：${String(error)}`, "error");

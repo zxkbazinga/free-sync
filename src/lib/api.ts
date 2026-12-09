@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  BackupStats,
+  CleanupResult,
   ConflictRecord,
   LogEntry,
   Settings,
@@ -18,6 +20,9 @@ export const api = {
   clearLogs: () => invoke<void>("clear_logs"),
   getConflicts: () => invoke<ConflictRecord[]>("get_conflicts"),
   deleteConflict: (id: string) => invoke<void>("delete_conflict", { id }),
+  getBackupStats: () => invoke<BackupStats>("get_backup_stats"),
+  cleanupBackups: (all: boolean) =>
+    invoke<CleanupResult>("cleanup_backups", { all }),
   saveTask: (task: SyncTask) => invoke<SyncTask[]>("save_task", { task }),
   deleteTask: (id: string) => invoke<SyncTask[]>("delete_task", { id }),
   setTaskEnabled: (id: string, enabled: boolean) =>

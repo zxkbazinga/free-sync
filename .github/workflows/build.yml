@@ -72,9 +72,15 @@ jobs:
 
       - name: Attach DMG to release
         if: startsWith(github.ref, 'refs/tags/')
-        run: gh release upload "${{ github.ref_name }}" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # 只保留本次生成的「拖拽安装」DMG，避免旧包并存让用户下错。
+          for NAME in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -Ei '\.dmg$' || true); do
+            gh release delete-asset "$TAG" "$NAME" -y || true
+          done
+          gh release upload "$TAG" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg --clobber
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

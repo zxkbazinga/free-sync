@@ -71,6 +71,11 @@ impl Store {
         self.root.join("backups").join(task_id)
     }
 
+    /// 所有任务的备份根目录；统计与清理只允许操作这个目录内部。
+    pub fn backups_root(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+
     pub fn load_config(&self) -> AppConfig {
         let path = self.config_path();
         if !path.exists() {

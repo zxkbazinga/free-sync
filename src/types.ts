@@ -63,4 +63,22 @@ export interface Settings {
   logRetention: number;
 }
 
+export interface BackupStats {
+  root: string;
+  exists: boolean;
+  bytes: number;
+  files: number;
+  expiredBytes: number;
+  expiredFiles: number;
+  retentionDays: number;
+}
+
+export interface CleanupResult {
+  deletedFiles: number;
+  deletedBytes: number;
+  failedFiles: number;
+  removedRecords: number;
+  removedIds: string[];
+}
+
 export type ViewKey = "overview" | "tasks" | "activity" | "conflicts" | "settings";

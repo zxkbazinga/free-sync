@@ -1,5 +1,18 @@
-import { Info, Laptop, Moon, Power, Settings2, Sun, Trash2 } from "lucide-react";
-import type { Settings } from "../types";
+import { useEffect, useState } from "react";
+import {
+  FolderOpen,
+  HardDrive,
+  Info,
+  Laptop,
+  Moon,
+  Power,
+  Settings2,
+  Sun,
+  Trash2,
+} from "lucide-react";
+import { api } from "../lib/api";
+import { formatBytes } from "../lib/format";
+import type { BackupStats, CleanupResult, Settings } from "../types";
 import { SectionTitle, Toggle } from "./ui";
 
 interface Props {
@@ -9,6 +22,8 @@ interface Props {
   onChange: (settings: Settings) => void;
   onAutoStartChange: (enabled: boolean) => void;
   onClearLogs: () => void;
+  onCleanupDone: (result: CleanupResult) => void;
+  onNotify: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 export function SettingsView({
@@ -18,9 +33,87 @@ export function SettingsView({
   onChange,
   onAutoStartChange,
   onClearLogs,
+  onCleanupDone,
+  onNotify,
 }: Props) {
+  const [backupStats, setBackupStats] = useState<BackupStats | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+  const retentionDays = backupStats?.retentionDays ?? 7;
+
   const update = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     onChange({ ...settings, [key]: value });
+  };
+
+  const loadBackupStats = async () => {
+    try {
+      setBackupStats(await api.getBackupStats());
+    } catch (error) {
+      onNotify(`读取备份占用失败：${String(error)}`, "error");
+    }
+  };
+
+  useEffect(() => {
+    // 仅在进入设置页时读取一次；清理完成后会再次主动刷新。
+    void loadBackupStats();
+  }, []);
+
+  const openBackupDir = async () => {
+    if (!backupStats?.root) return;
+    if (!backupStats.exists) {
+      onNotify("还没有备份文件，目录暂未创建", "info");
+      return;
+    }
+    try {
+      await api.revealPath(backupStats.root);
+    } catch (error) {
+      onNotify(`打开备份目录失败：${String(error)}`, "error");
+    }
+  };
+
+  const cleanup = async (all: boolean) => {
+    if (cleaning) return;
+    const count = all
+      ? (backupStats?.files ?? 0)
+      : (backupStats?.expiredFiles ?? 0);
+    const size = all
+      ? (backupStats?.bytes ?? 0)
+      : (backupStats?.expiredBytes ?? 0);
+    if (!count) {
+      onNotify(
+        all
+          ? "当前没有备份文件"
+          : `最近 ${retentionDays} 天内没有需要清理的旧备份`,
+        "info",
+      );
+      return;
+    }
+    const confirmed = window.confirm(
+      all
+        ? `确定清空全部 ${count} 个备份文件（${formatBytes(size)}）吗？\n磁盘文件将被永久删除，对应的冲突记录也会移除，此操作不可恢复。`
+        : `确定清理 ${count} 个 ${retentionDays} 天前的旧备份（${formatBytes(size)}）吗？\n最近 ${retentionDays} 天的备份会保留，删除后不可恢复。`,
+    );
+    if (!confirmed) return;
+
+    setCleaning(true);
+    try {
+      const result = await api.cleanupBackups(all);
+      onCleanupDone(result);
+      await loadBackupStats();
+      const parts = [
+        `已删除 ${result.deletedFiles} 个文件（${formatBytes(result.deletedBytes)}）`,
+      ];
+      if (result.removedRecords) {
+        parts.push(`移除 ${result.removedRecords} 条失效记录`);
+      }
+      if (result.failedFiles) {
+        parts.push(`${result.failedFiles} 个文件删除失败`);
+      }
+      onNotify(parts.join("，"), result.failedFiles ? "error" : "success");
+    } catch (error) {
+      onNotify(`清理失败：${String(error)}`, "error");
+    } finally {
+      setCleaning(false);
+    }
   };
 
   return (
@@ -115,6 +208,64 @@ export function SettingsView({
           <div className="notice">
             <Info size={15} />
             配置、同步基线与冲突备份保存在系统应用数据目录中的 FreeSync 文件夹。
+          </div>
+        </section>
+
+        <section className="panel settings-panel backup-panel">
+          <h3><HardDrive size={17} /> 冲突备份</h3>
+          <div className="backup-summary">
+            <div className="backup-metric">
+              <strong>{formatBytes(backupStats?.bytes ?? 0)}</strong>
+              <small>本地磁盘占用</small>
+            </div>
+            <div className="backup-metric">
+              <strong>{backupStats?.files ?? 0}</strong>
+              <small>备份文件</small>
+            </div>
+            <div className="backup-metric">
+              <strong>{backupStats?.expiredFiles ?? 0}</strong>
+              <small>{retentionDays} 天前 · 可清理</small>
+            </div>
+          </div>
+          <button
+            className="backup-path"
+            onClick={() => void openBackupDir()}
+            title={backupStats?.root ?? ""}
+          >
+            <FolderOpen size={13} />
+            <span>{backupStats?.root ?? "正在读取备份目录…"}</span>
+          </button>
+          <div className="setting-row">
+            <div>
+              <strong>一键清理（保留 {retentionDays} 天）</strong>
+              <small>
+                只删除 {retentionDays} 天前的旧备份，最近 {retentionDays} 天始终保留；同时移除指向已删除文件的冲突记录
+              </small>
+            </div>
+            <button
+              className="btn btn-secondary btn-small"
+              disabled={cleaning || !backupStats?.expiredFiles}
+              onClick={() => void cleanup(false)}
+            >
+              清理旧备份
+            </button>
+          </div>
+          <div className="setting-row">
+            <div>
+              <strong>清空全部备份</strong>
+              <small>删除全部备份文件并清空冲突记录，不可恢复</small>
+            </div>
+            <button
+              className="btn btn-secondary btn-small danger-btn"
+              disabled={cleaning || !backupStats?.files}
+              onClick={() => void cleanup(true)}
+            >
+              <Trash2 size={14} /> 全部清空
+            </button>
+          </div>
+          <div className="notice">
+            <Info size={15} />
+            备份只保存在本机应用数据目录，不占用 NAS 空间，也不会同步到远端。
           </div>
         </section>
 
