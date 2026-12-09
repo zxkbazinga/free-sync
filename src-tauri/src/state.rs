@@ -19,6 +19,11 @@ pub struct AppState {
     pub logs: Mutex<VecDeque<LogEntry>>,
     pub conflicts: Mutex<Vec<ConflictRecord>>,
     pub handles: Mutex<HashMap<String, Vec<tauri::async_runtime::JoinHandle<()>>>>,
+    /// 每个任务最多一个自动重试协程；None 表示已占位、句柄尚未写入。
+    pub retries: Mutex<HashMap<String, Option<tauri::async_runtime::JoinHandle<()>>>>,
+    /// 正在同步的任务 id：监听、定时、重试可能同时触发，必须互斥，
+    /// 否则同一文件会被两个协程同时上传。
+    pub running: Mutex<std::collections::HashSet<String>>,
     pub store: Store,
 }
 
@@ -31,6 +36,8 @@ impl AppState {
             logs: Mutex::new(VecDeque::new()),
             conflicts: Mutex::new(Vec::new()),
             handles: Mutex::new(HashMap::new()),
+            retries: Mutex::new(HashMap::new()),
+            running: Mutex::new(std::collections::HashSet::new()),
             store: Store::new(),
         }
     }
@@ -96,6 +103,46 @@ impl AppState {
             for handle in handles {
                 handle.abort();
             }
+        }
+        self.abort_retry(id);
+    }
+
+    /// 抢占同步执行权：已有实例在跑时返回 false（本次跳过即可）。
+    pub fn try_begin_run(&self, id: &str) -> bool {
+        self.running.lock().unwrap().insert(id.to_string())
+    }
+
+    pub fn end_run(&self, id: &str) {
+        self.running.lock().unwrap().remove(id);
+    }
+
+    /// 占住该任务的自动重试名额；已有重试在跑时返回 false。
+    pub fn claim_retry(&self, id: &str) -> bool {
+        let mut retries = self.retries.lock().unwrap();
+        if retries.contains_key(id) {
+            return false;
+        }
+        retries.insert(id.to_string(), None);
+        true
+    }
+
+    pub fn set_retry_handle(&self, id: &str, handle: tauri::async_runtime::JoinHandle<()>) {
+        let mut retries = self.retries.lock().unwrap();
+        match retries.get_mut(id) {
+            Some(slot) => *slot = Some(handle),
+            None => handle.abort(),
+        }
+    }
+
+    /// 重试成功、任务被暂停/删除时调用（在重试协程内部调用，不会 abort 自己）。
+    pub fn finish_retry(&self, id: &str) {
+        self.retries.lock().unwrap().remove(id);
+    }
+
+    /// 从外部中止重试（暂停任务、删除任务、重新配置）。
+    pub fn abort_retry(&self, id: &str) {
+        if let Some(Some(handle)) = self.retries.lock().unwrap().remove(id) {
+            handle.abort();
         }
     }
 

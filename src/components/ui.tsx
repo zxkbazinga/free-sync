@@ -6,6 +6,7 @@ import {
   LoaderCircle,
   PauseCircle,
   Radio,
+  RotateCw,
 } from "lucide-react";
 import type { TaskStatus } from "../types";
 
@@ -27,6 +28,11 @@ const STATUS_META: Record<
     label: "等待计划",
     icon: <Clock3 size={13} />,
     tone: "purple",
+  },
+  retrying: {
+    label: "等待重试",
+    icon: <RotateCw size={13} />,
+    tone: "orange",
   },
   error: {
     label: "同步出错",

@@ -22,6 +22,14 @@ pub struct DavEntry {
     pub modified: Option<i64>,
 }
 
+/// 上传中间文件后缀：写入完成后再 MOVE 成正式文件名。
+const PART_SUFFIX: &str = ".freesync-part";
+
+/// 判断是否为上传中断留下的中间文件（只匹配文件名，目录名带同样后缀不算）。
+fn is_part_file(path: &str) -> bool {
+    path.rsplit('/').next().unwrap_or(path).ends_with(PART_SUFFIX)
+}
+
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop>
   <d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:displayname/>
@@ -185,7 +193,11 @@ impl WebDavClient {
         }
 
         let body = response.text().await?;
-        parse_multistatus(&body, &self.base)
+        let mut entries = parse_multistatus(&body, &self.base)?;
+        // 上传中断留下的中间文件不参与同步，否则双向任务会把半截文件
+        // 当成「远端更新」下载回来覆盖本地完整文件。
+        entries.retain(|entry| !is_part_file(&entry.path));
+        Ok(entries)
     }
 
     /// 读取单个文件/目录的服务器端修改时间（毫秒）
@@ -262,9 +274,11 @@ impl WebDavClient {
         Ok(data)
     }
 
-    /// 上传文件。使用一次性请求体并显式携带 Content-Length：
-    /// 群晖等 WebDAV 服务端不接受 chunked PUT，流式请求体会导致连接被重置。
-    /// 传输速率由调用方按「文件字节数 / 实际耗时」测算，无需逐块上报。
+    /// 上传文件。
+    ///
+    /// 先写到 `xxx.freesync-part` 再 MOVE 到目标：传输中断时只会留下临时文件，
+    /// 不会让远端出现「时间戳更新、内容不完整」的半截文件被双向同步误判成远端更新。
+    /// 请求体一次性发送并显式带 Content-Length，群晖等服务端不接受 chunked PUT。
     pub async fn upload(
         &self,
         relative: &str,
@@ -272,6 +286,24 @@ impl WebDavClient {
         progress: Option<Arc<AtomicU64>>,
     ) -> Result<()> {
         self.ensure_parent(relative).await?;
+        let temp = format!("{relative}{PART_SUFFIX}");
+        if let Err(err) = self.put_bytes(&temp, data).await {
+            let _ = self.delete(&temp, false).await;
+            return Err(err);
+        }
+        if self.move_file(&temp, relative).await.is_err() {
+            // 少数服务端不支持 MOVE：退化成直接覆盖目标文件，并清理临时文件。
+            let result = self.put_bytes(relative, data).await;
+            let _ = self.delete(&temp, false).await;
+            result?;
+        }
+        if let Some(counter) = &progress {
+            counter.fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    async fn put_bytes(&self, relative: &str, data: &[u8]) -> Result<()> {
         let response = self
             .request(Method::PUT, relative)?
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -284,8 +316,28 @@ impl WebDavClient {
         if !status.is_success() {
             bail!("上传 {relative:?} 失败: HTTP {}", status.as_u16());
         }
-        if let Some(counter) = &progress {
-            counter.fetch_add(data.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// 服务端重命名/移动（WebDAV MOVE），用于把临时文件转成正式文件。
+    pub async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        let destination = self.url_for(to)?;
+        let response = self
+            .request(
+                Method::from_bytes(b"MOVE").map_err(|e| anyhow!(e.to_string()))?,
+                from,
+            )?
+            .header("Destination", destination.as_str())
+            .header("Overwrite", "T")
+            .send()
+            .await
+            .map_err(|err| action_error("移动", from, err))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!(
+                "移动远端 {from:?} → {to:?} 失败: HTTP {}",
+                status.as_u16()
+            );
         }
         Ok(())
     }
@@ -504,18 +556,16 @@ mod tests {
         }
     }
 
-    /// 上传必须带准确的 Content-Length、不使用 chunked，且完整发送文件字节；
-    /// 群晖等服务端会因 chunked PUT 直接重置连接。
+    /// 上传必须先写 `xxx.freesync-part` 再 MOVE 成正式文件名：
+    /// 传输中断只会留下临时文件，不会留下带新时间戳的半截目标文件。
+    /// 同时校验请求带准确 Content-Length、不用 chunked、请求体完整。
     #[tokio::test]
-    async fn upload_uses_content_length_and_full_body() {
+    async fn upload_writes_part_then_moves() {
         use std::io::{Read, Write};
-        use std::net::TcpListener;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::{Duration, Instant};
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
+        fn read_request(socket: &mut TcpStream) -> (String, usize, Vec<u8>) {
             let mut raw = Vec::new();
             let mut chunk = [0u8; 8192];
             let header_end = loop {
@@ -534,8 +584,11 @@ mod tests {
                         .strip_prefix("content-length:")
                         .and_then(|value| value.trim().parse().ok())
                 })
-                .expect("请求缺少 Content-Length");
-            assert!(!head.contains("transfer-encoding: chunked"), "不应使用 chunked");
+                .unwrap_or(0);
+            assert!(
+                !head.contains("transfer-encoding: chunked"),
+                "不应使用 chunked"
+            );
             let body_start = header_end + 4;
             while raw.len() - body_start < declared {
                 let n = socket.read(&mut chunk).unwrap();
@@ -544,11 +597,39 @@ mod tests {
                 }
                 raw.extend_from_slice(&chunk[..n]);
             }
-            assert_eq!(raw.len() - body_start, declared);
-            socket
-                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
-                .unwrap();
-            declared
+            let end = (body_start + declared).min(raw.len());
+            (head, declared, raw[body_start..end].to_vec())
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // 正常路径是两个请求：PUT 临时文件 + MOVE 到目标。
+        let server = std::thread::spawn(move || {
+            let mut seen: Vec<(String, usize, Vec<u8>)> = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while seen.len() < 2 && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        socket.set_nonblocking(false).ok();
+                        socket.set_read_timeout(Some(Duration::from_secs(3))).ok();
+                        let request = read_request(&mut socket);
+                        socket
+                            .write_all(
+                                b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .unwrap();
+                        let _ = socket.flush();
+                        seen.push(request);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+            seen
         });
 
         let client = WebDavClient::new(
@@ -565,7 +646,29 @@ mod tests {
             .upload("big.bin", &raw, Some(counter.clone()))
             .await
             .unwrap();
-        assert_eq!(server.join().unwrap(), raw.len());
+        let seen = server.join().unwrap();
+
+        assert_eq!(seen.len(), 2, "应为 PUT + MOVE 两个请求");
+        let first = seen[0].0.lines().next().unwrap();
+        assert!(first.starts_with("put "), "首个请求应为 PUT：{first}");
+        assert!(
+            first.contains("big.bin.freesync-part"),
+            "应先写临时文件：{first}"
+        );
+        assert_eq!(seen[0].1, raw.len(), "Content-Length 必须准确");
+        assert_eq!(seen[0].2, raw, "请求体必须完整");
+
+        let second = seen[1].0.lines().next().unwrap();
+        assert!(second.starts_with("move "), "第二个请求应为 MOVE：{second}");
+        assert!(seen[1].0.contains("destination:"), "MOVE 必须带 Destination");
         assert_eq!(counter.load(Ordering::Relaxed), raw.len() as u64);
+    }
+
+    #[test]
+    fn filters_upload_temp_files() {
+        assert!(is_part_file("a.jpg.freesync-part"));
+        assert!(is_part_file("Photos/a.jpg.freesync-part"));
+        assert!(!is_part_file("Photos/a.jpg"));
+        assert!(!is_part_file("Photos/cache.freesync-part/a.jpg"));
     }
 }

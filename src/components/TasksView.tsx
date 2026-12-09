@@ -12,7 +12,14 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { formatBytes, formatSpeed, scheduleLabel, shortPath, timeAgo } from "../lib/format";
+import {
+  formatBytes,
+  formatSpeed,
+  isFailedState,
+  scheduleLabel,
+  shortPath,
+  timeAgo,
+} from "../lib/format";
 import type { SyncTask, TaskStatus } from "../types";
 import { EmptyState, SectionTitle, StatusPill, Toggle } from "./ui";
 
@@ -183,7 +190,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                   </div>
                 </div>
 
-                {status?.state === "error" && status.lastError ? (
+                {isFailedState(status?.state) && status.lastError ? (
                   <div className="task-error-box">{status.lastError}</div>
                 ) : null}
 
@@ -245,7 +252,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                     <span title={`${task.localPath} → ${task.remoteUrl}/${task.remotePath}`}>
                       {meta.label} · {shortPath(task.localPath)}
                     </span>
-                    {status?.state === "error" && status.lastError ? (
+                    {isFailedState(status?.state) && status.lastError ? (
                       <em className="task-list-error" title={status.lastError}>
                         {status.lastError}
                       </em>
@@ -268,7 +275,7 @@ export function TasksView({ tasks, statuses, onCreate, onEdit, onNotify }: Props
                     </>
                   ) : (
                     <small className="task-list-muted">
-                      {status?.state === "error" ? "上次失败" : "—"}
+                      {isFailedState(status?.state) ? "上次失败" : "—"}
                     </small>
                   )}
                 </div>

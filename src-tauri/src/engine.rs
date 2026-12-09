@@ -294,7 +294,28 @@ async fn schedule_loop(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) 
     }
 }
 
+/// run_once 结束（含出错提前返回）时释放任务的执行权。
+struct RunningGuard {
+    state: Arc<AppState>,
+    id: String,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.state.end_run(&self.id);
+    }
+}
+
 pub async fn run_once(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> Result<()> {
+    if !state.try_begin_run(&task.id) {
+        // 监听、定时、自动重试可能同时触发，已有实例在跑就直接跳过，
+        // 否则同一个文件会被两个协程同时上传。
+        return Ok(());
+    }
+    let _running = RunningGuard {
+        state: state.clone(),
+        id: task.id.clone(),
+    };
     state.patch_status(&task.id, |s| {
         s.state = "syncing".to_string();
         s.progress = 0.0;
@@ -341,9 +362,11 @@ pub async fn run_once(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -
 
 fn report_error(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle, err: &anyhow::Error) {
     state.patch_status(&task.id, |s| {
-        s.state = "error".to_string();
+        // 失败后会自动重试，界面显示「等待重试」而不是终态错误。
+        s.state = "retrying".to_string();
         s.last_error = Some(err.to_string());
         s.speed_bps = 0.0;
+        s.current_file.clear();
     });
     state.log(
         app,
@@ -355,6 +378,80 @@ fn report_error(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle, err: &a
             Some(err.to_string()),
         ),
     );
+    schedule_retry(task, state, app);
+}
+
+/// 失败后的重试间隔（秒）：短间隔快速自愈，之后每分钟探测一次，不放弃。
+const RETRY_BACKOFF: [u64; 6] = [5, 10, 20, 30, 60, 60];
+
+/// 只做一次 TCP 探测，确认远端是否可达。
+/// 断网期间反复跑完整同步会把日志刷满、也会白白等待超时。
+async fn remote_reachable(task: &SyncTask) -> bool {
+    let Ok(url) = url::Url::parse(&task.remote_url) else {
+        // 地址不合法就交给 run_once 给出具体报错。
+        return true;
+    };
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let port = url.port_or_known_default().unwrap_or(443);
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            tokio::net::TcpStream::connect((host, port)),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+/// 同步失败后自动重试：按退避间隔重跑，成功或任务被停用后退出。
+/// 同一任务同时只允许一个重试协程，避免重复排队。
+fn schedule_retry(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
+    if !state.claim_retry(&task.id) {
+        return;
+    }
+    let (watched, shared, handle) = (task.clone(), state.clone(), app.clone());
+    let join = tauri::async_runtime::spawn(async move {
+        let mut attempt = 0usize;
+        loop {
+            let wait = RETRY_BACKOFF[attempt.min(RETRY_BACKOFF.len() - 1)];
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            attempt += 1;
+
+            // 等待期间用户可能手动点了「立即同步」并已成功：状态不再是
+            // retrying 就退出队列，避免再多余地跑一轮同步。
+            if shared
+                .statuses
+                .lock()
+                .unwrap()
+                .get(&watched.id)
+                .map(|s| s.state != "retrying")
+                .unwrap_or(true)
+            {
+                break;
+            }
+            // 等待期间任务可能被暂停、删除或改了配置，以最新配置为准。
+            let current = shared
+                .config()
+                .tasks
+                .into_iter()
+                .find(|item| item.id == watched.id);
+            let Some(current) = current else { break };
+            if !current.enabled {
+                break;
+            }
+            if !remote_reachable(&current).await {
+                continue;
+            }
+            if run_once(&current, &shared, &handle).await.is_ok() {
+                break;
+            }
+            // 失败时 run_once 已写回状态与日志，继续下一轮退避即可。
+        }
+        shared.finish_retry(&watched.id);
+    });
+    state.set_retry_handle(&task.id, join);
 }
 
 fn new_client(task: &SyncTask) -> Result<WebDavClient> {

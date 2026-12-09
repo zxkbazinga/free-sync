@@ -1,3 +1,8 @@
+/** 失败状态：error 为终态错误，retrying 为失败后排队自动重试。 */
+export function isFailedState(state?: string): boolean {
+  return state === "error" || state === "retrying";
+}
+
 export function formatClock(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString("zh-CN", {
     hour: "2-digit",
