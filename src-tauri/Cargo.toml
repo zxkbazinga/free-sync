@@ -1,6 +1,6 @@
 [package]
 name = "free-sync"
-version = "0.1.0"
+version = "0.1.1"
 description = "本地文件夹与群晖 NAS WebDAV 同步"
 authors = ["FreeSync"]
 edition = "2021"

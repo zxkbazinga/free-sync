@@ -84,6 +84,19 @@ fi
 cp -R "$APP" "$MOUNT/FreeSync.app"
 ln -s /Applications "$MOUNT/Applications"
 
+# 安装窗口背景与卷图标：dmg 挂载后桌面上的磁盘图标也用 FreeSync 的新 logo。
+ICON_DIR="$ROOT/src-tauri/icons"
+mkdir -p "$MOUNT/.background"
+if [[ -f "$ICON_DIR/dmg-background.png" ]]; then
+  cp "$ICON_DIR/dmg-background.png" "$MOUNT/.background/background.png"
+fi
+if [[ -f "$ICON_DIR/icon.icns" ]]; then
+  cp "$ICON_DIR/icon.icns" "$MOUNT/.VolumeIcon.icns"
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$MOUNT" 2>/dev/null || echo "卷图标标记失败（不影响安装）"
+  fi
+fi
+
 # 布置 Finder 窗口：图标视图、固定两个图标的位置，打开即是一个安装界面。
 # CI 上 Finder 自动化可能没有权限，失败也不影响 dmg 里的 Applications 链接。
 AS="$STAGE/layout.applescript"
@@ -99,6 +112,9 @@ tell application "Finder"
     set opts to icon view options of container window
     set arrangement of opts to not arranged
     set icon size of opts to 96
+    try
+      set background picture of opts to file ".background:background.png"
+    end try
     set position of item "FreeSync.app" of container window to {160, 190}
     set position of item "Applications" of container window to {440, 190}
     update without registering applications

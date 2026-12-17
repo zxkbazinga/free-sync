@@ -76,8 +76,7 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "退出 FreeSync", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &sync_item, &quit_item])?;
 
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().cloned().unwrap())
+            let tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -106,8 +105,17 @@ pub fn run() {
                     }
                     "quit" => app.exit(0),
                     _ => {}
-                })
-                .build(app)?;
+                });
+
+            // macOS 菜单栏里所有 App 都用单色模板图标：透明底 + 白色图形，
+            // 系统会自动按浅色/深色模式反色，不会像以前那样显示一块蓝色方底。
+            #[cfg(target_os = "macos")]
+            let tray_builder =
+                tray_builder.icon_templated(tauri::include_image!("icons/tray.png"));
+            #[cfg(not(target_os = "macos"))]
+            let tray_builder = tray_builder.icon(app.default_window_icon().cloned().unwrap());
+
+            let _tray = tray_builder.build(app)?;
 
             // 关闭窗口默认收进托盘，避免误关闭导致同步中断。
             if let Some(window) = app.get_webview_window("main") {
