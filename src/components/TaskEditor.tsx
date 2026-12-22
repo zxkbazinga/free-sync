@@ -331,11 +331,11 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
           <div className="form-section">
             <h3>高级选项</h3>
             <label className="field">
-              <span>排除规则（每行一个，支持 * 通配符）</span>
+              <span>额外排除规则（每行一个，支持 * 通配符）</span>
               <textarea
                 rows={3}
                 value={form.exclude.join("\n")}
-                placeholder={".DS_Store\nnode_modules\n*.tmp"}
+                placeholder={"node_modules\n*.log\n*.tmp"}
                 onChange={(event) =>
                   update(
                     "exclude",
@@ -343,6 +343,9 @@ export function TaskEditor({ task, onClose, onSaved, onNotify }: Props) {
                   )
                 }
               />
+              <small>
+                已内置忽略 Office 锁文件（~$*）、.DS_Store、._* 等临时文件，无需手动填写
+              </small>
             </label>
             <div className="switch-row">
               <div>

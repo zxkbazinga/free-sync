@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::{Local, Utc};
-use globset::{Glob, GlobSetBuilder};
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use notify::{RecursiveMode, Watcher};
 use tauri::AppHandle;
 use tokio::sync::mpsc;
@@ -155,12 +155,29 @@ pub fn start_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) {
     }));
 
     if task.is_realtime() {
+        let excludes = build_excludes(task).ok();
         let (tx, rx) = mpsc::unbounded_channel::<()>();
         let watch_root = PathBuf::from(&task.local_path);
+        let event_root = watch_root.clone();
         match notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
             if let Ok(event) = result {
                 if event.kind.is_access() {
                     return;
+                }
+                // 事件全部来自忽略文件（如 Office 锁文件）时，不触发整轮同步。
+                if let Some(excludes) = &excludes {
+                    if !event.paths.is_empty()
+                        && event.paths.iter().all(|path| {
+                            path.strip_prefix(&event_root)
+                                .ok()
+                                .map(|rel| {
+                                    excludes.is_match(&rel.to_string_lossy().replace('\\', "/"))
+                                })
+                                .unwrap_or(false)
+                        })
+                    {
+                        return;
+                    }
                 }
                 let _ = tx.send(());
             }
@@ -464,28 +481,50 @@ fn new_client(task: &SyncTask) -> Result<WebDavClient> {
     )
 }
 
-fn local_snapshot(task: &SyncTask) -> Result<HashMap<String, LocalEntry>> {
+/// 内置忽略规则：所有任务自动生效，覆盖办公软件锁文件与系统元数据。
+const DEFAULT_EXCLUDES: &[&str] = &[
+    "~$*",              // Microsoft Office（Excel/Word/PPT）打开文件时产生的锁文件
+    ".~lock.*#",        // LibreOffice 锁文件
+    "~WRL*.tmp",        // Word 临时文件
+    ".DS_Store",        // macOS Finder 元数据
+    "._*",              // macOS AppleDouble 资源分叉文件
+    "Thumbs.db",        // Windows 缩略图缓存
+    "desktop.ini",      // Windows 文件夹配置
+    "*.freesync-part",  // 上传过程中的临时文件
+];
+
+fn push_exclude_pattern(builder: &mut GlobSetBuilder, raw: &str) {
+    let pattern = raw.trim();
+    if pattern.is_empty() {
+        return;
+    }
+    if let Ok(glob) = Glob::new(pattern) {
+        builder.add(glob);
+    }
+    if !pattern.starts_with("**/") {
+        if let Ok(glob) = Glob::new(&format!("**/{pattern}")) {
+            builder.add(glob);
+        }
+    }
+}
+
+/// 内置规则 + 任务自定义排除规则，统一用于本地快照、远端快照与基线 key。
+fn build_excludes(task: &SyncTask) -> Result<GlobSet> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in DEFAULT_EXCLUDES {
+        push_exclude_pattern(&mut builder, pattern);
+    }
+    for pattern in &task.exclude {
+        push_exclude_pattern(&mut builder, pattern);
+    }
+    Ok(builder.build()?)
+}
+
+fn local_snapshot(task: &SyncTask, excludes: &GlobSet) -> Result<HashMap<String, LocalEntry>> {
     let root = PathBuf::from(&task.local_path);
     if !root.exists() {
         fs::create_dir_all(&root).with_context(|| format!("创建本地目录 {:?} 失败", root))?;
     }
-
-    let mut builder = GlobSetBuilder::new();
-    for pattern in &task.exclude {
-        let pattern = pattern.trim();
-        if pattern.is_empty() {
-            continue;
-        }
-        if let Ok(glob) = Glob::new(pattern) {
-            builder.add(glob);
-        }
-        if !pattern.starts_with("**/") {
-            if let Ok(glob) = Glob::new(&format!("**/{pattern}")) {
-                builder.add(glob);
-            }
-        }
-    }
-    let excludes = builder.build()?;
 
     let mut snapshot = HashMap::new();
     for item in walkdir::WalkDir::new(&root).min_depth(1).follow_links(false) {
@@ -516,10 +555,14 @@ fn local_snapshot(task: &SyncTask) -> Result<HashMap<String, LocalEntry>> {
     Ok(snapshot)
 }
 
-async fn remote_snapshot(client: &WebDavClient) -> Result<HashMap<String, DavEntry>> {
+async fn remote_snapshot(
+    client: &WebDavClient,
+    excludes: &GlobSet,
+) -> Result<HashMap<String, DavEntry>> {
     let entries = client.list_recursive("").await?;
     Ok(entries
         .into_iter()
+        .filter(|entry| !excludes.is_match(&entry.path))
         .map(|entry| (entry.path.clone(), entry))
         .collect())
 }
@@ -593,9 +636,10 @@ fn decide(
 }
 
 async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> Result<usize> {
-    let local = local_snapshot(task)?;
+    let excludes = build_excludes(task)?;
+    let local = local_snapshot(task, &excludes)?;
     let client = new_client(task)?;
-    let remote = remote_snapshot(&client).await?;
+    let remote = remote_snapshot(&client, &excludes).await?;
 
     let previous = state
         .baseline
@@ -610,6 +654,8 @@ async fn sync_task(task: &SyncTask, state: &Arc<AppState>, app: &AppHandle) -> R
     keys.extend(local.keys().cloned());
     keys.extend(remote.keys().cloned());
     keys.extend(previous.files.keys().cloned());
+    // 历史基线里可能残留此前误同步的临时文件，一并排除，避免触发删除或反向同步。
+    keys.retain(|rel| !excludes.is_match(rel));
 
     let backup_root = state
         .store
@@ -952,4 +998,44 @@ pub async fn test_connection(task: &SyncTask) -> Result<usize> {
     }
     let client = new_client(task)?;
     client.check().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_excludes_ignore_office_lock_and_system_files() {
+        let mut task = SyncTask::new();
+        let excludes = build_excludes(&task).unwrap();
+        for rel in [
+            "~$报表.xlsx",
+            "子目录/~$方案.pptx",
+            ".~lock.文档.docx#",
+            "~WRL0001.tmp",
+            ".DS_Store",
+            "子目录/.DS_Store",
+            "._报表.xlsx",
+            "Thumbs.db",
+            "desktop.ini",
+            "大文件.tar.gz.freesync-part",
+        ] {
+            assert!(excludes.is_match(rel), "应当忽略：{rel}");
+        }
+        for rel in [
+            "报表.xlsx",
+            "子目录/方案.pptx",
+            "预算~2026.xlsx",
+            "报表.xlsx.bak",
+        ] {
+            assert!(!excludes.is_match(rel), "不应误伤正常文件：{rel}");
+        }
+
+        task.exclude.push("*.log".into());
+        let excludes = build_excludes(&task).unwrap();
+        assert!(excludes.is_match("debug.log"));
+        assert!(excludes.is_match("子目录/debug.log"));
+        assert!(excludes.is_match("~$报表.xlsx"));
+        assert!(!excludes.is_match("报表.xlsx"));
+    }
 }
